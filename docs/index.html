@@ -1,0 +1,1232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DynaMimic: A Physics-Informed World Model for Humanoid Motion Tracking</title>
+  <meta name="description" content="DynaMimic embeds closed-form Lagrangian forward dynamics and structured contact wrenches into a differentiable world model for humanoid whole-body motion tracking." />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+    onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true}, {left: '\\(', right: '\\)', display: false}]});"></script>
+
+  <style>
+    :root {
+      --ink: #111318;
+      --ink-2: #424856;
+      --ink-3: #6e7687;
+      --line: #e5e7ec;
+      --line-strong: #111318;
+      --bg: #ffffff;
+      --bg-alt: #f7f8fa;
+      --dark: #07090e;
+      --dark-surface: #10141f;
+      --ours: #c93326;
+      --ours-tint: #fdf5f4;
+      --base: #5b667a;
+      --gain: #0d7a5f;
+      --gain-bg: #eefbf6;
+      --max-w: 1080px;
+      --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--font-body);
+      color: var(--ink);
+      background: var(--bg);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    }
+
+    /* Sticky Minimal Nav */
+    .nav {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      z-index: 60;
+      transition: background 0.25s ease, border-color 0.25s ease;
+      background: transparent;
+      border-bottom: 1px solid transparent;
+    }
+    .nav.scrolled {
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom-color: var(--line);
+    }
+    .nav-inner {
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0.9rem 1.75rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .nav-logo {
+      font-family: var(--font-display);
+      font-weight: 800;
+      font-size: 1.05rem;
+      letter-spacing: -0.03em;
+      color: #ffffff;
+      text-decoration: none;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      transition: color 0.2s;
+    }
+    .nav.scrolled .nav-logo { color: var(--ink); }
+    .nav-logo .mark {
+      width: 8px; height: 8px; border-radius: 2px;
+      background: var(--ours);
+    }
+    .nav-links {
+      display: flex;
+      gap: 1.6rem;
+      font-size: 0.86rem;
+      font-weight: 500;
+    }
+    .nav-links a {
+      color: rgba(255, 255, 255, 0.78);
+      text-decoration: none;
+      transition: color 0.15s;
+    }
+    .nav-links a:hover { color: #ffffff; }
+    .nav.scrolled .nav-links a { color: var(--ink-2); }
+    .nav.scrolled .nav-links a:hover { color: var(--ink); }
+
+    /* Full-Bleed Cinematic Robotics Hero */
+    .hero {
+      position: relative;
+      min-height: 88vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      background: var(--dark);
+      color: #ffffff;
+      overflow: hidden;
+      padding: 7rem 1.75rem 2.8rem;
+    }
+    .hero-bg-video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0.44;
+      filter: saturate(0.95) contrast(1.06);
+      transform: scale(1.02);
+    }
+    .hero-scrim {
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(ellipse 80% 60% at 50% 35%, rgba(7, 9, 14, 0.18) 0%, rgba(7, 9, 14, 0.78) 78%),
+        linear-gradient(180deg, rgba(7, 9, 14, 0.62) 0%, rgba(7, 9, 14, 0.32) 40%, rgba(7, 9, 14, 0.94) 100%);
+    }
+    .hero-content {
+      position: relative;
+      z-index: 2;
+      max-width: var(--max-w);
+      width: 100%;
+      margin: 0 auto;
+    }
+    .hero-kicker {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.68);
+      margin-bottom: 1.1rem;
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+    }
+    .hero-kicker::before {
+      content: "";
+      width: 24px; height: 1.5px;
+      background: var(--ours);
+    }
+    h1.hero-title {
+      font-family: var(--font-display);
+      font-size: clamp(2.5rem, 5.4vw, 4.25rem);
+      font-weight: 800;
+      letter-spacing: -0.04em;
+      line-height: 1.04;
+      margin-bottom: 0.7rem;
+      max-width: 16ch;
+    }
+    .hero-subtitle {
+      font-family: var(--font-display);
+      font-size: clamp(1.15rem, 2.2vw, 1.6rem);
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: rgba(255, 255, 255, 0.86);
+      margin-bottom: 1.7rem;
+      max-width: 720px;
+    }
+    .hero-authors {
+      font-size: 0.97rem;
+      color: rgba(255, 255, 255, 0.92);
+      line-height: 1.75;
+      max-width: 820px;
+      margin-bottom: 0.45rem;
+    }
+    .hero-authors span {
+      display: inline-block;
+      margin-right: 0.9rem;
+      font-weight: 500;
+    }
+    .hero-authors sup {
+      color: #f87171;
+      font-size: 0.72em;
+      margin-left: 1px;
+    }
+    .hero-affils {
+      font-size: 0.84rem;
+      color: rgba(255, 255, 255, 0.58);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.3rem 1.35rem;
+      margin-bottom: 2rem;
+    }
+    .hero-affils sup { color: #f87171; margin-right: 2px; }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.65rem;
+      margin-bottom: 2.8rem;
+    }
+    .hbtn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.48rem;
+      padding: 0.64rem 1.2rem;
+      border-radius: 999px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      text-decoration: none;
+      transition: all 0.18s ease;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.08);
+      color: #ffffff;
+      backdrop-filter: blur(8px);
+    }
+    .hbtn:hover {
+      background: rgba(255, 255, 255, 0.18);
+      border-color: rgba(255, 255, 255, 0.45);
+      transform: translateY(-1px);
+    }
+    .hbtn.primary {
+      background: #ffffff;
+      color: var(--ink);
+      border-color: #ffffff;
+    }
+    .hbtn.primary:hover {
+      background: #f1f5f9;
+      color: var(--ink);
+    }
+    .hbtn svg { width: 16px; height: 16px; }
+
+    /* Hero Bottom Telemetry Bar */
+    .hero-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-top: 1px solid rgba(255, 255, 255, 0.14);
+      padding-top: 1.45rem;
+      gap: 1.25rem;
+    }
+    .hm-num {
+      font-family: var(--font-display);
+      font-size: clamp(1.35rem, 2.3vw, 1.85rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      color: #ffffff;
+      line-height: 1.1;
+    }
+    .hm-num .accent { color: #f87171; }
+    .hm-label {
+      font-size: 0.8rem;
+      color: rgba(255, 255, 255, 0.72);
+      margin-top: 0.25rem;
+    }
+    .hm-sub {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: rgba(255, 255, 255, 0.44);
+      margin-top: 0.1rem;
+    }
+
+    .bg-toggle {
+      position: absolute;
+      right: 1.5rem;
+      bottom: 1.4rem;
+      z-index: 4;
+      background: rgba(15, 23, 42, 0.65);
+      color: rgba(255, 255, 255, 0.8);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 999px;
+      padding: 0.32rem 0.78rem;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      cursor: pointer;
+      backdrop-filter: blur(6px);
+    }
+    .bg-toggle:hover { color: #ffffff; border-color: rgba(255, 255, 255, 0.45); }
+
+    /* Layout Rhythm */
+    .wrap {
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0 1.75rem;
+    }
+    section { padding: 5.2rem 0; }
+    section.alt {
+      background: var(--bg-alt);
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+    }
+    .sec-eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--ours);
+      margin-bottom: 0.65rem;
+    }
+    h2.sec-h {
+      font-family: var(--font-display);
+      font-size: clamp(1.65rem, 2.8vw, 2.25rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      margin-bottom: 0.8rem;
+      color: var(--ink);
+    }
+    .sec-desc {
+      font-size: 1rem;
+      color: var(--ink-2);
+      max-width: 720px;
+      margin-bottom: 2.3rem;
+    }
+
+    /* Cinema Video Frame */
+    .cinema-box {
+      border-radius: 14px;
+      overflow: hidden;
+      background: #000000;
+      box-shadow: 0 24px 60px -24px rgba(15, 23, 42, 0.35);
+      border: 1px solid rgba(15, 23, 42, 0.1);
+    }
+    .cinema-box video {
+      width: 100%;
+      display: block;
+      aspect-ratio: 16 / 9;
+      background: #07090e;
+    }
+    .fig-clean { margin-top: 2.4rem; }
+    .fig-clean img {
+      width: 100%;
+      display: block;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: #ffffff;
+      cursor: zoom-in;
+      transition: transform 0.2s ease;
+    }
+    .fig-clean img:hover { transform: scale(1.003); }
+    .fig-cap {
+      margin-top: 0.8rem;
+      font-size: 0.87rem;
+      color: var(--ink-3);
+      line-height: 1.58;
+    }
+    .fig-cap strong { color: var(--ink); font-weight: 600; }
+
+    /* Skill Callout Strip */
+    .skill-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1.5rem;
+      margin-top: 1.8rem;
+      padding-top: 1.5rem;
+      border-top: 1px solid var(--line);
+    }
+    .skill-item .idx {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--ours);
+      font-weight: 600;
+      margin-bottom: 0.25rem;
+    }
+    .skill-item h4 {
+      font-family: var(--font-display);
+      font-size: 1rem;
+      font-weight: 700;
+      margin-bottom: 0.3rem;
+    }
+    .skill-item p {
+      font-size: 0.86rem;
+      color: var(--ink-2);
+      line-height: 1.55;
+    }
+
+    /* Editorial 2-Col Abstract */
+    .editorial-grid {
+      display: grid;
+      grid-template-columns: 1.45fr 1fr;
+      gap: 3.2rem;
+      align-items: start;
+    }
+    .prose {
+      font-size: 1.01rem;
+      color: #242933;
+      line-height: 1.82;
+    }
+    .insight-panel {
+      border-left: 2px solid var(--ours);
+      padding-left: 1.45rem;
+    }
+    .insight-panel h3 {
+      font-family: var(--font-display);
+      font-size: 1.05rem;
+      font-weight: 700;
+      margin-bottom: 0.65rem;
+    }
+    .insight-panel p {
+      font-size: 0.91rem;
+      color: var(--ink-2);
+      line-height: 1.68;
+      margin-bottom: 1.2rem;
+    }
+    .param-compare {
+      padding-top: 1rem;
+      border-top: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+    .pc-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-size: 0.85rem;
+    }
+    .pc-row .lbl { color: var(--ink-2); font-weight: 500; }
+    .pc-row .num { font-family: var(--font-mono); font-weight: 600; }
+    .pc-row.ours .lbl, .pc-row.ours .num { color: var(--ours); }
+
+    /* Method Equations */
+    .eq-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1.5rem;
+      margin-top: 2.2rem;
+      padding-top: 2rem;
+      border-top: 1px solid var(--line);
+    }
+    .eq-item h4 {
+      font-family: var(--font-display);
+      font-size: 0.95rem;
+      font-weight: 700;
+      margin-bottom: 0.5rem;
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+    }
+    .eq-item h4 span {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--ours);
+    }
+    .eq-math {
+      background: var(--bg-alt);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 0.72rem 0.85rem;
+      margin-bottom: 0.65rem;
+      overflow-x: auto;
+      font-size: 0.86rem;
+    }
+    .eq-item p {
+      font-size: 0.85rem;
+      color: var(--ink-2);
+      line-height: 1.56;
+    }
+
+    /* Segmented Tabs */
+    .seg-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 0.25rem;
+      padding: 0.26rem;
+      background: #ebedf2;
+      border-radius: 10px;
+      margin-bottom: 1.65rem;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--ink-2);
+      font-family: var(--font-body);
+      font-size: 0.84rem;
+      font-weight: 600;
+      padding: 0.48rem 0.95rem;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .seg-btn:hover { color: var(--ink); }
+    .seg-btn.active {
+      background: #ffffff;
+      color: var(--ink);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    /* Academic Booktabs Tables */
+    .booktabs-wrap { overflow-x: auto; }
+    table.booktabs {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.89rem;
+      font-variant-numeric: tabular-nums;
+      border-top: 2px solid var(--line-strong);
+      border-bottom: 2px solid var(--line-strong);
+      background: #ffffff;
+    }
+    table.booktabs thead th {
+      padding: 0.78rem 0.9rem;
+      font-weight: 600;
+      font-size: 0.8rem;
+      color: var(--ink-2);
+      text-align: right;
+      border-bottom: 1px solid #aeb4c0;
+      white-space: nowrap;
+    }
+    table.booktabs td {
+      padding: 0.72rem 0.9rem;
+      text-align: right;
+      border-bottom: 1px solid #eef0f4;
+      white-space: nowrap;
+      color: var(--ink);
+    }
+    table.booktabs tr:last-child td { border-bottom: none; }
+    table.booktabs th.l, table.booktabs td.l { text-align: left; }
+    table.booktabs tr.group-sep td { border-top: 1px solid #cfd4de; }
+    table.booktabs tr.ours { background: var(--ours-tint); }
+    table.booktabs tr.ours td.method {
+      font-weight: 700;
+      color: var(--ours);
+    }
+    .b { font-weight: 700; }
+    .delta {
+      font-family: var(--font-mono);
+      font-size: 0.73rem;
+      font-weight: 600;
+      color: var(--gain);
+      background: var(--gain-bg);
+      padding: 0.1rem 0.38rem;
+      border-radius: 4px;
+      margin-left: 0.32rem;
+    }
+    .table-note {
+      margin-top: 0.7rem;
+      font-size: 0.82rem;
+      color: var(--ink-3);
+    }
+
+    .two-fig {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 1.5rem;
+      margin-top: 2.2rem;
+    }
+
+    /* Datasets & Code Release */
+    .ds-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1.75rem;
+      padding-top: 0.5rem;
+    }
+    .ds-col {
+      border-top: 2px solid var(--ink);
+      padding-top: 1.15rem;
+    }
+    .ds-col .tag {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--ours);
+      font-weight: 600;
+    }
+    .ds-col h3 {
+      font-family: var(--font-display);
+      font-size: 1.15rem;
+      font-weight: 700;
+      margin: 0.3rem 0 0.5rem;
+    }
+    .ds-col p {
+      font-size: 0.88rem;
+      color: var(--ink-2);
+      margin-bottom: 0.85rem;
+    }
+    .ds-stat {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--ink-3);
+    }
+    .code-box {
+      margin-top: 2.2rem;
+      background: var(--dark-surface);
+      color: #e2e8f0;
+      border-radius: 12px;
+      padding: 1.25rem 1.5rem;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      line-height: 1.7;
+      overflow-x: auto;
+    }
+    .code-box .cm { color: #64748b; }
+
+    /* BibTeX */
+    .bib-box {
+      position: relative;
+      background: var(--bg-alt);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 1.35rem 1.5rem;
+      overflow-x: auto;
+    }
+    .bib-box pre {
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+      line-height: 1.68;
+      color: var(--ink);
+    }
+    .copy-btn {
+      position: absolute;
+      top: 0.9rem; right: 0.9rem;
+      background: #ffffff;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 0.38rem 0.82rem;
+      font-family: var(--font-body);
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .copy-btn:hover { border-color: var(--ink); background: var(--ink); color: #ffffff; }
+
+    footer {
+      border-top: 1px solid var(--line);
+      padding: 2.5rem 1.75rem;
+      font-size: 0.84rem;
+      color: var(--ink-3);
+      text-align: center;
+    }
+    footer a { color: var(--ink); text-decoration: none; font-weight: 500; }
+    footer a:hover { color: var(--ours); }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(7, 9, 14, 0.9);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 2rem;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 96vw;
+      max-height: 92vh;
+      border-radius: 8px;
+      background: #ffffff;
+    }
+
+    @media (max-width: 860px) {
+      .hero-metrics { grid-template-columns: repeat(2, 1fr); }
+      .editorial-grid, .eq-grid, .skill-strip, .two-fig, .ds-grid { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+      section { padding: 3.6rem 0; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Floating Navigation -->
+  <nav class="nav" id="navbar">
+    <div class="nav-inner">
+      <a class="nav-logo" href="#top"><span class="mark"></span>DynaMimic</a>
+      <div class="nav-links">
+        <a href="#video">Video</a>
+        <a href="#abstract">Overview</a>
+        <a href="#method">Method</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#release">Code &amp; Data</a>
+        <a href="#citation">Cite</a>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Full-Bleed Cinematic Robotics Hero -->
+  <header id="top" class="hero">
+    <video id="heroBgVideo" class="hero-bg-video" autoplay muted loop playsinline poster="assets/teaser.png">
+      <source src="assets/dynamimic_demo.mp4" type="video/mp4" />
+    </video>
+    <div class="hero-scrim"></div>
+
+    <button class="bg-toggle" id="bgToggle" type="button">Pause BG</button>
+
+    <div class="hero-content">
+      <div class="hero-kicker">arXiv:2611.32944 &middot; Humanoid Whole-Body Control</div>
+      <h1 class="hero-title">DynaMimic</h1>
+      <p class="hero-subtitle">A Physics-Informed World Model for Humanoid Motion Tracking</p>
+
+      <div class="hero-authors">
+        <span>Chaoyue Xing<sup>1,2</sup></span>
+        <span>Linyi Huang<sup>3</sup></span>
+        <span>Yiting He<sup>2,3</sup></span>
+        <span>Yixuan Yin<sup>2,4</sup></span>
+        <span>Siqi Hou<sup>1</sup></span>
+        <span>Yi Zhang<sup>2</sup></span>
+        <span>Liyuan Pan<sup>4</sup></span>
+        <span>Miaomiao Liu<sup>1</sup></span>
+        <span>Daqi Liu<sup>2</sup></span>
+      </div>
+
+      <div class="hero-affils">
+        <span><sup>1</sup>The Australian National University</span>
+        <span><sup>2</sup>AgiBot</span>
+        <span><sup>3</sup>The Hong Kong University of Science and Technology (Guangzhou)</span>
+        <span><sup>4</sup>Beijing Institute of Technology</span>
+      </div>
+
+      <div class="hero-actions">
+        <a class="hbtn primary" href="https://arxiv.org/html/2611.32944" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          Paper (HTML)
+        </a>
+        <a class="hbtn" href="https://arxiv.org/pdf/2611.32944" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          arXiv PDF
+        </a>
+        <a class="hbtn" href="#video">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          Full HD Video
+        </a>
+        <a class="hbtn" href="#release">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          Code &amp; A3 Data
+        </a>
+        <a class="hbtn" href="#citation">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          BibTeX
+        </a>
+      </div>
+
+      <div class="hero-metrics">
+        <div>
+          <div class="hm-num"><span class="accent">&minus;18.6%</span></div>
+          <div class="hm-label">LAFAN1 Full-Clip MPJPE</div>
+          <div class="hm-sub">1,284.42 &rarr; 1,045.39 mm (60 clips)</div>
+        </div>
+        <div>
+          <div class="hm-num"><span class="accent">&minus;19.7%</span></div>
+          <div class="hm-label">LAFAN1 Hard-18 Root-Rel</div>
+          <div class="hm-sub">61.53 &rarr; 49.41 mm (18 segments)</div>
+        </div>
+        <div>
+          <div class="hm-num">&minus;14.9%</div>
+          <div class="hm-label">A3 Parkour Terrain MPJPE</div>
+          <div class="hm-sub">66.15 &rarr; 56.28 mm (22 clips)</div>
+        </div>
+        <div>
+          <div class="hm-num">&minus;10.8%</div>
+          <div class="hm-label">GRAIL Terrain MPJPE</div>
+          <div class="hm-sub">141.88 &rarr; 126.57 mm (9,736 clips)</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Section 1: Cinema Video & Real-World AgiBot A3 Showcase -->
+  <section id="video">
+    <div class="wrap">
+      <div class="sec-eyebrow">01 &mdash; Real-World &amp; Simulation Video</div>
+      <h2 class="sec-h">Agile Whole-Body Skills on AgiBot A3</h2>
+      <p class="sec-desc">
+        Policies trained on a single GPU via our physics-informed world model transfer directly to a full-size 29-DoF AgiBot A3 humanoid, executing contact-rich whole-body transitions without cluster-scale RL.
+      </p>
+
+      <div class="cinema-box">
+        <video controls preload="metadata" playsinline poster="assets/teaser.png">
+          <source src="assets/dynamimic_demo.mp4" type="video/mp4" />
+        </video>
+      </div>
+
+      <div class="fig-clean">
+        <img src="assets/teaser.png" alt="DynaMimic deployed on real AgiBot A3 humanoid" data-zoom />
+        <p class="fig-cap">
+          <strong>Figure 1.</strong> Real-world deployments of DynaMimic on the AgiBot A3 humanoid across three contact-rich dynamic skills: floor recovery (top), cartwheel (middle), and hand-supported box vault (bottom).
+        </p>
+      </div>
+
+      <div class="skill-strip">
+        <div class="skill-item">
+          <div class="idx">SKILL 01</div>
+          <h4>Floor Recovery</h4>
+          <p>Rolls onto the side, pushes through hand-and-knee ground contact, and rises smoothly to a balanced stance.</p>
+        </div>
+        <div class="skill-item">
+          <div class="idx">SKILL 02</div>
+          <h4>Cartwheel</h4>
+          <p>Rapid sequential foot-to-hand-to-foot support inversion requiring accurate contact force timing during rollover.</p>
+        </div>
+        <div class="skill-item">
+          <div class="idx">SKILL 03</div>
+          <h4>Terrain Box Vault</h4>
+          <p>Heightmap-conditioned approach, hand-supported load transfer across the obstacle surface, and lateral leg clearance.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 2: Abstract & Key Insight -->
+  <section id="abstract" class="alt">
+    <div class="wrap">
+      <div class="sec-eyebrow">02 &mdash; Overview</div>
+      <h2 class="sec-h">Why Embed Rigid-Body Dynamics?</h2>
+
+      <div class="editorial-grid">
+        <div class="prose">
+          Whole-body motion tracking enables humanoid robots to reproduce diverse skills from human demonstrations. Existing model-free reinforcement learning methods either distill motion specialists into a single policy at the cost of performance or train a generalist policy directly using cluster-scale computation. SuperMimic reduces this computational cost through a differentiable world model that implicitly learns the physics shared across motions by predicting the next state from the current state and action. However, this implicit formulation may not fully capture the underlying physical processes: errors around changes of support accumulate over imagined rollouts used to train the tracking policy.
+          <br /><br />
+          We introduce <strong>DynaMimic</strong>, a differentiable world model that explicitly incorporates shared physics into state prediction. Its network predicts a contact wrench at each candidate support link together with a residual generalized force, and computes the next state through <strong>closed-form Lagrangian forward dynamics</strong>. Across 60 full LAFAN1 motions, DynaMimic reduces MPJPE by <strong>18.6%</strong> relative to SuperMimic; given identical local height maps, it further reduces MPJPE by <strong>14.9%</strong> on A3 Parkour (66.15 &rarr; 56.28 mm) and by <strong>10.8%</strong> on GRAIL terrain clips (141.88 &rarr; 126.57 mm).
+        </div>
+
+        <aside class="insight-panel">
+          <h3>Resolving Contact Ambiguity</h3>
+          <p>
+            Identical elbow torques lift the entire torso when the palm bears load on the ground, yet merely swing the arm in air when hovering 1 cm above the surface. Purely implicit world models struggle across these abrupt support transitions, corrupting both rollout accuracy and analytic policy gradients.
+          </p>
+          <p>
+            By delegating known inertia, bias forces, PD actuation, and spatial Jacobians to exact rigid-body mechanics, DynaMimic focuses network capacity strictly on contact wrenches and residual forces.
+          </p>
+          <div class="param-compare">
+            <div class="pc-row">
+              <span class="lbl">SuperMimic</span>
+              <span class="num">Implicit next-state predictor \(f_\phi\)</span>
+            </div>
+            <div class="pc-row ours">
+              <span class="lbl">DynaMimic</span>
+              <span class="num">Wrench net \(\mathcal{F}_\phi\) + Lagrangian \(I_{\text{phys}}\)</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 3: Methodology -->
+  <section id="method">
+    <div class="wrap">
+      <div class="sec-eyebrow">03 &mdash; Methodology</div>
+      <h2 class="sec-h">Differentiable Physics-Informed World Model</h2>
+      <p class="sec-desc">
+        DynaMimic decouples transition prediction into a structured force predictor \(\mathcal{F}_\phi\) over candidate support links and a fast differentiable two-step semi-implicit Euler rigid-body integrator \(I_{\text{phys}}\).
+      </p>
+
+      <div class="fig-clean" style="margin-top: 0;">
+        <img src="assets/pipeline.png" alt="DynaMimic framework pipeline" data-zoom />
+        <p class="fig-cap">
+          <strong>Figure 2.</strong> Framework overview. (a) Force predictor \(\mathcal{F}_\phi\) predicts 5 ms contact wrenches \(W_t\) and generalized residual forces \(\tau_{\text{res},t}\), propagated via spatial Jacobians and rigid-body integration \(I_{\text{phys}}\). (b) Joint state and contact-wrench world model fitting. (c) Analytic policy gradients backpropagate through the frozen world model.
+        </p>
+      </div>
+
+      <div class="eq-grid">
+        <div class="eq-item">
+          <h4><span>(1)</span> Decoupled Transition</h4>
+          <div class="eq-math">$$(W_t, \tau_{\text{res},t}) = \mathcal{F}_\phi(x_t), \quad \hat{s}_{t+1} = I_{\text{phys}}(s_t, a_t, \xi, W_t, \tau_{\text{res},t})$$</div>
+          <p>Each candidate support link provides base-aligned height, relative position, and linear velocity features to disambiguate contact states.</p>
+        </div>
+        <div class="eq-item">
+          <h4><span>(2)</span> Physical Contact Cone</h4>
+          <div class="eq-math">$$F_z \ge 0, \quad \|F_{xy}\|_2 \le \mu F_z, \quad |n| \propto F_z$$</div>
+          <p>Smooth analytic output constraints enforce unilateral normal forces and Coulomb friction limits, eliminating non-physical pulling or floating forces.</p>
+        </div>
+        <div class="eq-item">
+          <h4><span>(3)</span> Single-Cholesky Integration</h4>
+          <div class="eq-math">$$(M + \Delta B)(\nu^{(i+1)} - \nu^{(i)}) = \Delta(\tau_{\text{tot}}^{(i)} - h)$$</div>
+          <p>Two 10 ms semi-implicit substeps reuse one Cholesky factorization of \(M + \Delta B\), keeping backward passes fast and numerically stable.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 4: Paper Benchmarks & Qualitative -->
+  <section id="benchmarks" class="alt">
+    <div class="wrap">
+      <div class="sec-eyebrow">04 &mdash; Benchmarks &amp; Qualitative Comparisons</div>
+      <h2 class="sec-h">LAFAN1, A3 Parkour, GRAIL &amp; Ablations</h2>
+      <p class="sec-desc">
+        Controlled comparisons on the 29-DoF AgiBot A3 with identical actor/critic architectures, observation history, rewards, and domain randomization on a single NVIDIA H800 GPU.
+      </p>
+
+      <div class="seg-tabs" data-tab-group="paper">
+        <button class="seg-btn active" data-target="paper-lafan">LAFAN1 (Table 1)</button>
+        <button class="seg-btn" data-target="paper-terrain">A3 Parkour &amp; GRAIL (Tables 3–4)</button>
+        <button class="seg-btn" data-target="paper-ablation">Ablations (Table 5)</button>
+      </div>
+
+      <!-- Paper Table 1 -->
+      <div id="paper-lafan" class="panel active" data-panel-group="paper">
+        <div class="booktabs-wrap">
+          <table class="booktabs">
+            <thead>
+              <tr>
+                <th class="l">Benchmark</th>
+                <th class="l">Method</th>
+                <th>Norm Return &uarr;</th>
+                <th>Global MPJPE (mm) &darr;</th>
+                <th>Root-Rel MPJPE (mm) &darr;</th>
+                <th>Vel Error &darr;</th>
+                <th>Acc Error &darr;</th>
+                <th>WM 7-Step MSE &darr;</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="l b" rowspan="2">LAFAN1 Full (60 clips)</td>
+                <td class="l">SuperMimic</td>
+                <td>0.8256</td>
+                <td>1,284.42</td>
+                <td>41.52</td>
+                <td>5.189</td>
+                <td>1.903</td>
+                <td>0.007909</td>
+              </tr>
+              <tr class="ours">
+                <td class="l method">DynaMimic</td>
+                <td class="b">0.8301</td>
+                <td class="b">1,045.39 <span class="delta">&minus;18.6%</span></td>
+                <td class="b">39.62</td>
+                <td class="b">5.022</td>
+                <td class="b">1.881</td>
+                <td class="b">0.006790</td>
+              </tr>
+              <tr class="group-sep">
+                <td class="l b" rowspan="2">LAFAN1 Hard-18</td>
+                <td class="l">SuperMimic</td>
+                <td>0.7815</td>
+                <td>606.92</td>
+                <td>61.53</td>
+                <td>6.831</td>
+                <td>2.406</td>
+                <td>0.015870</td>
+              </tr>
+              <tr class="ours">
+                <td class="l method">DynaMimic</td>
+                <td class="b">0.8123</td>
+                <td class="b">513.07 <span class="delta">&minus;15.5%</span></td>
+                <td class="b">49.41 <span class="delta">&minus;19.7%</span></td>
+                <td class="b">6.242</td>
+                <td class="b">2.293</td>
+                <td class="b">0.009016 <span class="delta">&minus;43.2%</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">Both methods complete all 60 full-length LAFAN1 motions (102–306 s) and all 18 challenging intervals from OmniXtreme. Numbers match Table 1 of arXiv:2611.32944.</p>
+      </div>
+
+      <!-- Paper Tables 3 & 4 -->
+      <div id="paper-terrain" class="panel" data-panel-group="paper">
+        <div class="booktabs-wrap">
+          <table class="booktabs">
+            <thead>
+              <tr>
+                <th class="l">Dataset</th>
+                <th class="l">Method</th>
+                <th>Norm Return &uarr;</th>
+                <th>MPJPE (mm) &darr;</th>
+                <th>Vel Error &darr;</th>
+                <th>Acc Error &darr;</th>
+                <th>WM MSE &darr;</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="l b" rowspan="3">A3 Parkour (22 clips)</td>
+                <td class="l">SuperMimic</td>
+                <td>0.6734</td>
+                <td>363.24</td>
+                <td>9.78</td>
+                <td>2.95</td>
+                <td>0.03463</td>
+              </tr>
+              <tr>
+                <td class="l">SuperMimic w/ Terrain</td>
+                <td>0.9068</td>
+                <td>66.15</td>
+                <td>4.94</td>
+                <td>2.01</td>
+                <td>0.00793</td>
+              </tr>
+              <tr class="ours">
+                <td class="l method">DynaMimic w/ Terrain</td>
+                <td class="b">0.9186</td>
+                <td class="b">56.28 <span class="delta">&minus;14.9%</span></td>
+                <td class="b">4.55</td>
+                <td class="b">1.91</td>
+                <td class="b">0.00454</td>
+              </tr>
+              <tr class="group-sep">
+                <td class="l b" rowspan="3">GRAIL Terrain (9,736 clips)</td>
+                <td class="l">SuperMimic</td>
+                <td>0.4598</td>
+                <td>273.19</td>
+                <td>9.1115</td>
+                <td>2.9884</td>
+                <td>0.07155</td>
+              </tr>
+              <tr>
+                <td class="l">SuperMimic w/ Terrain</td>
+                <td>0.8477</td>
+                <td>141.88</td>
+                <td>4.6099</td>
+                <td>1.6174</td>
+                <td>0.01125</td>
+              </tr>
+              <tr class="ours">
+                <td class="l method">DynaMimic w/ Terrain</td>
+                <td class="b">0.8604</td>
+                <td class="b">126.57 <span class="delta">&minus;10.8%</span></td>
+                <td class="b">4.6027</td>
+                <td class="b">1.6167</td>
+                <td class="b">0.01082</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">Both terrain-conditioned methods receive identical robot-centered, heading-aligned local height maps. On A3 Parkour, both terrain-aware policies complete all 22 motions; on GRAIL, DynaMimic also completes a larger fraction of clips. Numbers match Tables 3 and 4 of arXiv:2611.32944.</p>
+      </div>
+
+      <!-- Paper Table 5 -->
+      <div id="paper-ablation" class="panel" data-panel-group="paper">
+        <div class="booktabs-wrap">
+          <table class="booktabs">
+            <thead>
+              <tr>
+                <th class="l">Variant (LAFAN1 10 s Segments)</th>
+                <th>Norm Return &uarr;</th>
+                <th>MPJPE (mm) &darr;</th>
+                <th>Vel Error &darr;</th>
+                <th>Acc Error &darr;</th>
+                <th>WM MSE &darr;</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="l">SuperMimic w/ link inputs</td>
+                <td>0.8617</td>
+                <td>258.52</td>
+                <td>5.475</td>
+                <td>1.973</td>
+                <td>0.007488</td>
+              </tr>
+              <tr>
+                <td class="l">DynaMimic w/o link inputs</td>
+                <td>0.8628</td>
+                <td>243.82</td>
+                <td>5.449</td>
+                <td>1.993</td>
+                <td>0.009705</td>
+              </tr>
+              <tr>
+                <td class="l">DynaMimic w/o forward dynamics</td>
+                <td>0.8513</td>
+                <td>277.50</td>
+                <td>5.647</td>
+                <td>2.008</td>
+                <td>0.011705</td>
+              </tr>
+              <tr>
+                <td class="l">DynaMimic w/o contact wrench loss</td>
+                <td>0.8673</td>
+                <td>248.64</td>
+                <td>5.384</td>
+                <td>1.975</td>
+                <td>0.007437</td>
+              </tr>
+              <tr class="ours">
+                <td class="l method">DynaMimic (Full)</td>
+                <td class="b">0.8686</td>
+                <td class="b">240.63</td>
+                <td class="b">5.345</td>
+                <td class="b">1.955</td>
+                <td class="b">0.007368</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">Removing closed-form forward dynamics causes the largest degradation (+36.87 mm MPJPE, +58.9% WM MSE), confirming it as the primary contributor.</p>
+      </div>
+
+      <!-- Figures 3 & 4 -->
+      <div class="two-fig">
+        <div class="fig-clean" style="margin-top: 0;">
+          <img src="assets/lafan_wm_error.png" alt="LAFAN1 World Model MSE curve" data-zoom />
+          <p class="fig-cap"><strong>Figure 3(a).</strong> LAFAN1 world model open-loop MSE across 10k–100k learner cycles.</p>
+        </div>
+        <div class="fig-clean" style="margin-top: 0;">
+          <img src="assets/lafan_return.png" alt="LAFAN1 Normalized Return curve" data-zoom />
+          <p class="fig-cap"><strong>Figure 3(b).</strong> LAFAN1 normalized tracking return across 10k–100k learner cycles.</p>
+        </div>
+      </div>
+
+      <div class="fig-clean">
+        <img src="assets/qualitative.png" alt="Qualitative comparison on floor recovery and box vault" data-zoom />
+        <p class="fig-cap">
+          <strong>Figure 4.</strong> Qualitative comparisons on LAFAN1 floor recovery (a) and A3 Parkour box vault (b). DynaMimic completes the contact-heavy recovery and preserves hand-supported vault geometry where implicit rollouts fail or miss leg clearance.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 5: Open-Source Datasets & Code -->
+  <section id="release">
+    <div class="wrap">
+      <div class="sec-eyebrow">05 &mdash; Open-Source Release</div>
+      <h2 class="sec-h">A3 Codebase &amp; Preprocessed Datasets</h2>
+      <p class="sec-desc">
+        Clean, self-contained training codebase for the 29-DoF AgiBot A3 humanoid together with all three 50 Hz motion and terrain datasets.
+      </p>
+
+      <div class="ds-grid">
+        <div class="ds-col">
+          <div class="tag">Flat Ground</div>
+          <h3>A3 LAFAN1</h3>
+          <p>60 full-length locomotion, dance, fall, and recovery motions retargeted to the 29-DoF A3 humanoid.</p>
+          <div class="ds-stat">60 clips &middot; 639,361 frames &middot; 50 Hz</div>
+        </div>
+        <div class="ds-col">
+          <div class="tag">Terrain Atlas</div>
+          <h3>A3 Parkour</h3>
+          <p>Dynamic box vaults, climbs, and rolling dismounts paired with a static terrain heightfield atlas (<code>terrain_atlas.npz</code>).</p>
+          <div class="ds-stat">22 clips &middot; 9,018 frames &middot; 50 Hz</div>
+        </div>
+        <div class="ds-col">
+          <div class="tag">Terrain Bank</div>
+          <h3>A3 GRAIL Terrain</h3>
+          <p>Large-scale multi-terrain locomotion across curbs, stairs, and slopes paired with <code>terrain_bank.npz</code>.</p>
+          <div class="ds-stat">9,736 clips &middot; 4,858,264 frames &middot; 50 Hz</div>
+        </div>
+      </div>
+
+      <div class="code-box"><span class="cm"># Train DynaMimic on LAFAN1, A3 Parkour, or GRAIL</span>
+./supermimic/train.sh dynamimic runs/lafan_dynamimic   --dataset lafan   --runner.max-learner-cycles 40000
+./supermimic/train.sh dynamimic runs/parkour_dynamimic --dataset parkour --runner.max-learner-cycles 40000
+./supermimic/train.sh dynamimic runs/grail_dynamimic   --dataset grail   --runner.max-learner-cycles 40000</div>
+    </div>
+  </section>
+
+  <!-- Section 6: Citation -->
+  <section id="citation" class="alt">
+    <div class="wrap">
+      <div class="sec-eyebrow">06 &mdash; Citation</div>
+      <h2 class="sec-h">BibTeX</h2>
+      <p class="sec-desc">If you find DynaMimic or our A3 release useful in your research, please cite:</p>
+
+      <div class="bib-box">
+        <button class="copy-btn" id="copyBibBtn" type="button">Copy BibTeX</button>
+        <pre id="bibtexCode">@article{xing2026dynamimic,
+  title={DynaMimic: A Physics-Informed World Model for Humanoid Motion Tracking},
+  author={Xing, Chaoyue and Huang, Linyi and He, Yiting and Yin, Yixuan and Hou, Siqi and Zhang, Yi and Pan, Liyuan and Liu, Miaomiao and Liu, Daqi},
+  journal={arXiv preprint arXiv:2611.32944},
+  year={2026}
+}</pre>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="wrap">
+      DynaMimic &middot; <a href="https://arxiv.org/abs/2611.32944" target="_blank" rel="noopener">arXiv:2611.32944</a> &middot;
+      Apache License 2.0
+    </div>
+  </footer>
+
+  <!-- Lightbox -->
+  <div class="lightbox" id="lightbox">
+    <img id="lightboxImg" src="" alt="Enlarged figure" />
+  </div>
+
+  <script>
+    const nav = document.getElementById('navbar');
+    const onScroll = () => nav.classList.toggle('scrolled', window.scrollY > 48);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+
+    const bgVid = document.getElementById('heroBgVideo');
+    const bgToggle = document.getElementById('bgToggle');
+    bgToggle.addEventListener('click', () => {
+      if (bgVid.paused) { bgVid.play(); bgToggle.textContent = 'Pause BG'; }
+      else { bgVid.pause(); bgToggle.textContent = 'Play BG'; }
+    });
+
+    document.querySelectorAll('.seg-tabs[data-tab-group]').forEach((group) => {
+      const gid = group.dataset.tabGroup;
+      group.querySelectorAll('.seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          group.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
+          document.querySelectorAll(`.panel[data-panel-group="${gid}"]`).forEach((p) => p.classList.remove('active'));
+          btn.classList.add('active');
+          document.getElementById(btn.dataset.target).classList.add('active');
+        });
+      });
+    });
+
+    const copyBtn = document.getElementById('copyBibBtn');
+    const bibCode = document.getElementById('bibtexCode');
+    copyBtn.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(bibCode.textContent); } catch {
+        const range = document.createRange();
+        range.selectNodeContents(bibCode);
+        const sel = window.getSelection();
+        sel.removeAllRanges(); sel.addRange(range);
+        document.execCommand('copy');
+      }
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => { copyBtn.textContent = 'Copy BibTeX'; }, 1800);
+    });
+
+    const lightbox = document.getElementById('lightbox');
+    const lightboxImg = document.getElementById('lightboxImg');
+    document.querySelectorAll('img[data-zoom]').forEach((img) => {
+      img.addEventListener('click', () => { lightboxImg.src = img.src; lightbox.classList.add('open'); });
+    });
+    lightbox.addEventListener('click', () => lightbox.classList.remove('open'));
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') lightbox.classList.remove('open'); });
+  </script>
+</body>
+</html>

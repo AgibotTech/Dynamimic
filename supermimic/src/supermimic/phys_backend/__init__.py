@@ -1,0 +1,4 @@
+from .model import PhysDynamics
+from .constants import CONTACT_BODIES, CONTACT_DIM, CONTACT_GROUPS, CONTACT_GROUP_DIM, SUBSTEPS
+
+__all__ = ['PhysDynamics','CONTACT_BODIES','CONTACT_DIM','CONTACT_GROUPS','CONTACT_GROUP_DIM','SUBSTEPS']

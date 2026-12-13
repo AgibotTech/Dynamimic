@@ -1,0 +1,5 @@
+{
+  "lafan": {"motion": "motion_cache.json", "terrain": null},
+  "parkour": {"motion": "motion_cache.json", "terrain": "terrain_atlas.npz"},
+  "grail": {"motion": "motion_cache.json", "terrain": "terrain_bank.npz"}
+}

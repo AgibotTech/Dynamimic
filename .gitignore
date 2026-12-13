@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+runtime/
+runs/
+wandb/
+logs/
+*.pt
+*.pth
+*.onnx
+*.ckpt
+*.safetensors
+.DS_Store
+
+# Large binary dataset arrays and tarballs (distribute via GitHub Releases)
+data/*/*.npy
+data/*/*.npz
+data/*/motion_cache.json
+data/lafan_train_s1234/
+data/lafan_test_s5/
+release_tarballs/
