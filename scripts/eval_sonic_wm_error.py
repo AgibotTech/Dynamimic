@@ -1,12 +1,14 @@
-"""Evaluate open-loop world model state prediction error on off-policy A3 SONIC trajectories.
+"""Evaluate 32-step open-loop world-model prediction error under A3 SONIC (Supp. Sec. C.2 / Table S4).
 
 Supports two modes:
-1. Roll out an external frozen A3 SONIC policy on a motion manifest (`--sonic-ckpt` and
-   `--sonic-code-root`), optionally saving the collected `(states, actions, context)` windows
-   via `--save-windows` so multiple world models can be compared on identical inputs.
-2. Load previously collected `(states, actions, context)` windows via `--windows-file`
-   (a PyTorch `.pt` dict with keys `states [M, H+1, 71]`, `actions [M, H, 29]`,
-   `context [M, C]`) and score a world model checkpoint without re-running A3 SONIC.
+1. Roll out a frozen external A3 SONIC policy on full 10-second LAFAN1 windows (`--sonic-ckpt`
+   and `--sonic-code-root`), keep the completed windows (matching Table S4), and optionally save
+   the identical `(states, actions, context)` trajectories via `--save-windows`.
+2. Load previously saved `(states, actions, context)` windows via `--windows-file` and score
+   another world model (e.g., SuperMimic vs. DynaMimic) on the exact same trajectories.
+
+Reports mean per-joint position error (MPJPE, mm) over the 14 tracked links across all forecast
+steps 1..H, highlighting the Table S4 horizons (1, 4, 7, 16, 32).
 """
 
 from __future__ import annotations
@@ -21,16 +23,36 @@ import numpy as np
 import torch
 
 
+def build_segments(
+  manifest_path: Path, segment_steps: int, include_tails: bool
+) -> list[tuple[int, str, int, int, int]]:
+  meta = json.loads(manifest_path.read_text(encoding="utf-8"))
+  lens = np.load(manifest_path.parent / meta["arrays"]["clip_len"], allow_pickle=False).astype("int64")
+  segs: list[tuple[int, str, int, int, int]] = []
+  offset = 0
+  for cid, length in enumerate(lens):
+    clip_end = offset + int(length) - 1
+    cur = offset
+    while cur < clip_end:
+      end = min(cur + segment_steps, clip_end)
+      steps = end - cur
+      if steps == segment_steps or (include_tails and steps > 0):
+        segs.append((cid, meta["names"][cid], cur, end, steps))
+      cur += segment_steps
+    offset += int(length)
+  return segs
+
+
 def collect_sonic_windows(
   env,
-  vec_env,
   sim_context,
   segs: list[tuple[int, str, int, int, int]],
   sonic_ckpt: Path,
   sonic_code_root: Path | None,
   horizon: int,
-  stride: int,
+  start_step: int,
   segment_steps: int,
+  completed_only: bool,
   device: str,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, dict]:
   if sonic_code_root is not None:
@@ -147,11 +169,9 @@ def collect_sonic_windows(
   observed = torch.zeros(n_envs, device=device, dtype=torch.long)
   sums = torch.zeros((n_envs, 5), device=device, dtype=torch.float64)
 
-  collected_states: list[torch.Tensor] = []
-  collected_actions: list[torch.Tensor] = []
-  collected_ctx: list[torch.Tensor] = []
-
-  states = acts = win_valid = win_ctx = None
+  win_states: list[torch.Tensor] = []
+  win_actions: list[torch.Tensor] = []
+  win_valid = torch.ones(n_envs, device=device, dtype=torch.bool)
 
   for step in range(segment_steps):
     current = torch.minimum(starts + step, ends)
@@ -178,14 +198,11 @@ def collect_sonic_windows(
     action_sm = (q_target_sm - sm_offset) / sm_scale
     action_sm = torch.where((alive & ~bad)[:, None], action_sm, 0.0)
 
-    phase = step % stride
-    if phase == 0:
-      states = [full.clone()]
-      acts = []
-      win_valid = alive.clone()
-      win_ctx = context.clone()
-    if phase < horizon:
-      acts.append(action_sm.clone())
+    if step == start_step:
+      win_states.append(full.clone().cpu())
+      win_valid &= alive & ~bad
+    if start_step <= step < start_step + horizon:
+      win_actions.append(action_sm.clone().cpu())
 
     obs, rew, _, _, _ = env.step(action_sm)
     history_sonic = torch.cat((history_sonic[:, 1:], make_sonic_frame()[:, None]), 1)
@@ -227,19 +244,22 @@ def collect_sonic_windows(
     ).abs() > 0.8
     failed |= alive & (height_bad | tilt_bad | numeric)
 
-    if phase < horizon:
-      states.append(post.clone())
-      win_valid &= alive & ~failed & (step + 1 < planned)
-      if phase == horizon - 1:
-        ix = win_valid.nonzero().flatten()
-        if len(ix) > 0:
-          collected_states.append(torch.stack(states, 1)[ix].cpu())
-          collected_actions.append(torch.stack(acts, 1)[ix].cpu())
-          collected_ctx.append(win_ctx[ix].cpu())
+    if start_step <= step < start_step + horizon:
+      win_states.append(post.clone().cpu())
+      win_valid &= alive & ~failed & (step + 1 <= planned)
 
     alive &= ~(height_bad | tilt_bad | numeric | (step + 1 >= planned))
     if not bool(alive.any()):
       break
+
+  keep = (win_valid & ~failed) if completed_only else win_valid
+  ix = keep.nonzero().flatten().cpu()
+  if len(ix) == 0:
+    raise RuntimeError("No valid A3 SONIC rollout windows were collected.")
+
+  all_states = torch.stack(win_states, 1)[ix]   # [M, H+1, 71]
+  all_actions = torch.stack(win_actions, 1)[ix] # [M, H, 29]
+  all_ctx = context.cpu()[ix]                   # [M, C]
 
   ok_np = (~failed).cpu().numpy()
   s_np = sums.cpu().numpy()
@@ -247,31 +267,28 @@ def collect_sonic_windows(
   pl_np = planned.cpu().numpy()
   sonic_summary = {
     "episodes": n_envs,
-    "success_count": int(ok_np.sum()),
+    "completed_windows": int(ok_np.sum()),
+    "selected_windows": int(len(ix)),
     "success_rate_pct": round(100.0 * float(ok_np.mean()), 2),
     "norm_return": round(float(s_np[:, 4].sum()) / (float(pl_np.sum()) * max_step_reward), 4),
     "global_mpjpe_mm": round(float(s_np[:, 0].sum()) / float(obs_np.sum()), 2),
     "local_root_rel_mpjpe_mm": round(float(s_np[:, 1].sum()) / float(obs_np.sum()), 2),
     "local_se3_mpjpe_mm": round(float(s_np[:, 2].sum()) / float(obs_np.sum()), 2),
   }
-
-  all_states = torch.cat(collected_states, 0)
-  all_actions = torch.cat(collected_actions, 0)
-  all_ctx = torch.cat(collected_ctx, 0)
   return all_states, all_actions, all_ctx, sonic_summary
 
 
 def main() -> None:
   parser = argparse.ArgumentParser(
-    description="Evaluate open-loop world model state-action rollout error on A3 SONIC trajectories."
+    description="Evaluate 32-step world-model prediction error under A3 SONIC (Supp. Sec. C.2 / Table S4)."
   )
   parser.add_argument("--method", choices=("supermimic", "dynamimic"), required=True)
   parser.add_argument("--wm-ckpt", type=Path, required=True, help="Path to world_model.pt")
   parser.add_argument(
     "--test-manifest",
     type=Path,
-    default=Path("data/lafan_test_s5/motion_cache.json"),
-    help="Path to test motion_cache.json",
+    default=Path("data/lafan/motion_cache.json"),
+    help="Path to LAFAN1 motion_cache.json",
   )
   parser.add_argument(
     "--sonic-ckpt",
@@ -297,25 +314,33 @@ def main() -> None:
     default=None,
     help="Save collected A3 SONIC windows to a .pt file for reuse across models",
   )
-  parser.add_argument("--horizon", type=int, default=7, help="Open-loop rollout horizon H (e.g. 7 or 32)")
+  parser.add_argument("--horizon", type=int, default=32, help="Open-loop forecast horizon (default: 32)")
   parser.add_argument(
-    "--stride",
+    "--start-step",
     type=int,
-    default=None,
-    help="Window sampling stride in steps (default: horizon + 1)",
+    default=0,
+    help="Step offset within each 10 s segment where the H-step forecast window starts (default: 0)",
   )
-  parser.add_argument("--segment-steps", type=int, default=500, help="Segment length in steps (500 = 10 s)")
-  parser.add_argument("--batch-size", type=int, default=1024)
+  parser.add_argument("--segment-steps", type=int, default=500, help="Full window length in steps (500 = 10 s)")
+  parser.add_argument(
+    "--include-tails",
+    action="store_true",
+    help="Include shorter tail segments (< segment-steps); disabled by default to match Table S4",
+  )
+  parser.add_argument(
+    "--all-valid-windows",
+    action="store_true",
+    help="Keep all segments surviving through start_step + horizon instead of only full completed 10 s segments",
+  )
+  parser.add_argument("--batch-size", type=int, default=256)
   parser.add_argument("--device", type=str, default="cuda:0")
   parser.add_argument("--output", type=Path, required=True, help="Output JSON report path")
   args = parser.parse_args()
 
   if args.windows_file is None and args.sonic_ckpt is None:
     parser.error("Provide either --sonic-ckpt (to roll out A3 SONIC) or --windows-file (pre-recorded windows).")
-
-  stride = args.stride if args.stride is not None else args.horizon + 1
-  if stride < args.horizon:
-    parser.error("--stride must be >= --horizon.")
+  if args.start_step + args.horizon > args.segment_steps:
+    parser.error("--start-step + --horizon must be <= --segment-steps.")
 
   os.environ.setdefault("MUJOCO_GL", "egl")
   os.environ.setdefault("TORCH_COMPILE_DISABLE", "1")
@@ -335,20 +360,7 @@ def main() -> None:
     torch.backends.cuda.preferred_linalg_library("cusolver")
   torch.set_grad_enabled(False)
 
-  meta = json.loads(args.test_manifest.read_text(encoding="utf-8"))
-  lens = np.load(args.test_manifest.parent / meta["arrays"]["clip_len"], allow_pickle=False).astype("int64")
-  segs: list[tuple[int, str, int, int, int]] = []
-  offset = 0
-  for cid, length in enumerate(lens):
-    clip_end = offset + int(length) - 1
-    cur = offset
-    while cur < clip_end:
-      end = min(cur + args.segment_steps, clip_end)
-      if end > cur:
-        segs.append((cid, meta["names"][cid], cur, end, end - cur))
-      cur += args.segment_steps
-    offset += int(length)
-
+  segs = build_segments(args.test_manifest, args.segment_steps, args.include_tails)
   cfg = load_env_cfg("SuperMimic-GenCoord-A3-Vibe")
   cfg.scene.num_envs = 1 if args.windows_file is not None else len(segs)
   cfg.commands["motion"].motion_file = str(args.test_manifest)
@@ -379,20 +391,20 @@ def main() -> None:
       sonic_summary = bundle.get("sonic_rollout_summary")
       if all_actions.shape[1] < args.horizon or all_states.shape[1] < args.horizon + 1:
         raise ValueError(
-          f"Windows file has horizon {all_actions.shape[1]}, which is smaller than --horizon {args.horizon}."
+          f"Windows file has horizon {all_actions.shape[1]}, smaller than --horizon {args.horizon}."
         )
     else:
       assert args.sonic_ckpt is not None
       all_states, all_actions, all_ctx, sonic_summary = collect_sonic_windows(
         env=env,
-        vec_env=vec_env,
         sim_context=wm.sim_context,
         segs=segs,
         sonic_ckpt=args.sonic_ckpt,
         sonic_code_root=args.sonic_code_root,
         horizon=args.horizon,
-        stride=stride,
+        start_step=args.start_step,
         segment_steps=args.segment_steps,
+        completed_only=not args.all_valid_windows,
         device=args.device,
       )
       if args.save_windows is not None:
@@ -403,7 +415,7 @@ def main() -> None:
             "actions": all_actions,
             "context": all_ctx,
             "horizon": args.horizon,
-            "stride": stride,
+            "start_step": args.start_step,
             "test_manifest": str(args.test_manifest),
             "sonic_rollout_summary": sonic_summary,
           },
@@ -456,6 +468,7 @@ def main() -> None:
         wm_l += lm[fin].double().sum(0).cpu().numpy()
         wm_sl += sl[fin].double().sum(0).cpu().numpy()
 
+    report_steps = [h for h in (1, 4, 7, 16, 32) if h <= horizon]
     result = {
       "method": args.method,
       "backend": backend,
@@ -465,13 +478,8 @@ def main() -> None:
       "wm_windows": wm_n,
       "wm_nonfinite": wm_bad,
       "sonic_rollout_summary": sonic_summary,
-      "state_mpjpe_1step_mm": round(float(wm_g[0] / wm_n), 4),
-      f"state_mpjpe_{horizon}step_mean_mm": round(float(wm_g.mean() / wm_n), 4),
-      f"state_mpjpe_{horizon}step_end_mm": round(float(wm_g[-1] / wm_n), 4),
-      "local_state_mpjpe_1step_mm": round(float(wm_l[0] / wm_n), 4),
-      f"local_state_mpjpe_{horizon}step_mean_mm": round(float(wm_l.mean() / wm_n), 4),
-      f"local_state_mpjpe_{horizon}step_end_mm": round(float(wm_l[-1] / wm_n), 4),
-      f"wm_state_loss_{horizon}step_mean": round(float(wm_sl.mean() / wm_n), 6),
+      "table_s4_mpjpe_mm": {str(h): round(float(wm_g[h - 1] / wm_n), 2) for h in report_steps},
+      "table_s4_local_mpjpe_mm": {str(h): round(float(wm_l[h - 1] / wm_n), 2) for h in report_steps},
       "per_step_global_mpjpe_mm": [round(float(x / wm_n), 4) for x in wm_g],
       "per_step_local_mpjpe_mm": [round(float(x / wm_n), 4) for x in wm_l],
       "per_step_wm_state_loss": [round(float(x / wm_n), 6) for x in wm_sl],
