@@ -25,7 +25,14 @@
 </p>
 
 <p align="center">
-  Chaoyue Xing, Linyi Huang, Yiting He, Yixuan Yin, Siqi Hou, Yi Zhang, Liyuan Pan, Miaomiao Liu, Daqi Liu
+  Chaoyue Xing<sup>1,2</sup>, Linyi Huang<sup>3</sup>, Yiting He<sup>2,3</sup>, Yixuan Yin<sup>2,4</sup>, Siqi Hou<sup>1</sup>, Yi Zhang<sup>2</sup>, Liyuan Pan<sup>4</sup>, Miaomiao Liu<sup>1</sup>, Daqi Liu<sup>2</sup>
+</p>
+
+<p align="center">
+  <sup>1</sup>The Australian National University &nbsp;&nbsp;
+  <sup>2</sup>AgiBot &nbsp;&nbsp;
+  <sup>3</sup>The Hong Kong University of Science and Technology (Guangzhou) &nbsp;&nbsp;
+  <sup>4</sup>Beijing Institute of Technology
 </p>
 
 </div>
