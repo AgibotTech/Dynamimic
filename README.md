@@ -3,6 +3,9 @@
 # DynaMimic: A Physics-Informed World Model for Humanoid Motion Tracking
 
 <p align="center">
+  <a href="https://xccyue.github.io/DynaMimic/">
+    <img src="https://img.shields.io/badge/Project-Page-brightgreen.svg" alt="Project Page">
+  </a>
   <a href="https://arxiv.org/abs/2611.32944">
     <img src="https://img.shields.io/badge/arXiv-2611.32944-b31b1b.svg" alt="arXiv">
   </a>
@@ -11,6 +14,9 @@
   </a>
   <a href="https://arxiv.org/pdf/2611.32944">
     <img src="https://img.shields.io/badge/Paper-PDF-red.svg" alt="Paper PDF">
+  </a>
+  <a href="https://github.com/xccyue/DynaMimic/releases">
+    <img src="https://img.shields.io/badge/Data-Releases-orange.svg" alt="Dataset Releases">
   </a>
   <a href="supermimic/LICENSE">
     <img src="https://img.shields.io/badge/License-Apache%202.0-green.svg" alt="License">
@@ -36,12 +42,12 @@ This repository provides:
 - Unified training code for **DynaMimic** and the **SuperMimic** baseline on the 29-DoF **A3** humanoid robot.
 - Preprocessed 50 Hz A3 motion and terrain datasets (**LAFAN**, **Parkour**, and **GRAIL**).
 
-> Checkpoints are not included in this repository. Large binary dataset archives (`a3_lafan_data.tar.gz`, `a3_parkour_data.tar.gz`, `a3_grail_data.tar.gz`) are distributed via GitHub Releases; see [`data/README.md`](data/README.md).
+> Checkpoints are not included in this repository. Large binary dataset archives (`a3_lafan_data.tar.gz`, `a3_parkour_data.tar.gz`, `a3_grail_data.tar.gz`) are distributed via [GitHub Releases](https://github.com/xccyue/DynaMimic/releases); see [`data/README.md`](data/README.md).
 
 ## Repository Structure
 
 ```text
-DynaMimic-A3/
+DynaMimic/
 ├── docs/                  # Project webpage (GitHub Pages: main / docs)
 │   ├── index.html
 │   └── assets/            # Paper figures & 1080p demo video
@@ -70,7 +76,7 @@ uv run pytest -q
 
 ## Datasets
 
-Download the three release archives from GitHub Releases and extract them under `data/` (see [`data/README.md`](data/README.md) for checksum verification):
+Download the three release archives from [GitHub Releases](https://github.com/xccyue/DynaMimic/releases) and extract them under `data/` (see [`data/README.md`](data/README.md) for checksum verification):
 
 ```bash
 tar -xzf a3_lafan_data.tar.gz -C data/
