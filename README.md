@@ -48,7 +48,8 @@ Official A3 humanoid code and dataset release for [**DynaMimic: A Physics-Inform
 This repository provides:
 - Unified training code for **DynaMimic** and the **SuperMimic** baseline on the 29-DoF **A3** humanoid robot.
 - Preprocessed 50 Hz A3 motion and terrain datasets (**LAFAN**, **Parkour**, and **GRAIL**).
-- Shared-action 32-step world-model prediction evaluation under **A3 SONIC** (Supplementary Sec. C.2 / Table S4).
+- Full-clip tracking and seven-step world-model evaluation on LAFAN1, Hard-18, Parkour, and GRAIL.
+- Shared-action 32-step world-model prediction evaluation under **A3 SONIC** (Table S4).
 
 ## Repository Structure
 
@@ -63,7 +64,8 @@ DynaMimic/
 │   ├── README.md
 │   └── SHA256SUMS.txt
 └── scripts/
-    └── eval_sonic_wm_error.py  # 32-step world-model evaluation on A3 SONIC trajectories (Supp. Sec. C.2)
+    ├── eval.py                 # A3 tracking and seven-step world-model evaluation
+    └── eval_sonic_wm_error.py  # 32-step prediction on shared A3 SONIC trajectories
 ```
 
 ## Installation
@@ -71,15 +73,13 @@ DynaMimic/
 Python 3.13 and [`uv`](https://docs.astral.sh/uv/) are recommended:
 
 ```bash
-cd supermimic
-uv sync
+(cd supermimic && uv sync)
 ```
 
 Verify the installation with the unit test suite:
 
 ```bash
-cd supermimic
-uv run pytest -q
+(cd supermimic && uv run pytest -q)
 ```
 
 ## Datasets
@@ -116,31 +116,89 @@ Launch training with `supermimic/train.sh {supermimic|dynamimic} RUN_DIR [option
 ./supermimic/train.sh dynamimic  runs/grail_dynamimic  --dataset grail --runner.max-learner-cycles 40000
 ```
 
-## World-Model Evaluation under A3 SONIC (Supplementary Sec. C.2)
+## Evaluation
 
-To compare world-model open-loop state prediction error over 32 control steps (0.64 s, 20 ms/step) on identical initial states and recorded actions from a frozen **A3 SONIC** policy on full 10-second LAFAN1 windows (Supplementary Sec. C.2, Table S4 / Figure S1):
+Run the following commands from the repository root after training. The release contains code and datasets. **Pretrained weights are not included.** The evaluator reads local checkpoints and writes a JSON summary and per-clip results under `results/`. It does not need W&B.
+
+### Choose a checkpoint
+
+Activate the environment once. Use `--checkpoint` to select a training run or the directory containing `actor.pt` and `world_model.pt`.
 
 ```bash
-# 1. Roll out frozen A3 SONIC on LAFAN1 full 10 s windows, save completed (state, action) windows,
-#    and evaluate the DynaMimic world model over 32 steps (reporting horizons 1, 4, 7, 16, 32)
-PYTHONPATH=supermimic/src:mjlab/src python scripts/eval_sonic_wm_error.py \
-  --method dynamimic \
-  --wm-ckpt runs/lafan_dynamimic/logs/<exp>/<run>/world_model.pt \
+source supermimic/.venv/bin/activate
+python scripts/eval.py --method dynamimic --dataset lafan --checkpoint runs/lafan_dynamimic
+```
+
+The evaluator looks under `logs/*/*/` when the run directory has no direct pair. If multiple pairs exist, it lists the candidates. Choose one directory, or specify the two files from the same training snapshot explicitly.
+
+```bash
+# Set CKPT to the exact checkpoint directory you want to evaluate.
+CKPT=runs/lafan_dynamimic/logs/SuperMimic-GenCoord-A3-Vibe/YOUR_RUN
+python scripts/eval.py --method dynamimic --dataset lafan \
+  --actor-ckpt "$CKPT/actor.pt" --wm-ckpt "$CKPT/world_model.pt" \
+  --output results/lafan_selected.json
+
+# Tracking only. The report sets world-model errors to null.
+python scripts/eval.py --method dynamimic --dataset lafan --actor-ckpt "$CKPT/actor.pt"
+```
+
+`--actor-pt` and `--wm-pt` are aliases for the file options. `--checkpoint "$CKPT/actor.pt"` uses the adjacent `world_model.pt` as well. The critic is unnecessary. Use the 10-frame proprioceptive policy configuration in `train.sh`.
+
+### Evaluate the benchmarks
+
+```bash
+for method in dynamimic supermimic; do
+  python scripts/eval.py --method "$method" --dataset lafan   --checkpoint "runs/lafan_${method}"
+  python scripts/eval.py --method "$method" --dataset hard18  --checkpoint "runs/lafan_${method}"
+  python scripts/eval.py --method "$method" --dataset parkour --checkpoint "runs/parkour_${method}"
+  python scripts/eval.py --method "$method" --dataset grail   --checkpoint "runs/grail_${method}"
+done
+```
+
+| `--dataset` | Motions | Evaluation scope |
+|---|---:|---|
+| `lafan` | 60 | Each complete LAFAN1 recording |
+| `hard18` | 18 | Challenging intervals extracted from LAFAN1, with both endpoints included |
+| `parkour` | 22 | Full clips on the Parkour terrain atlas |
+| `grail` | 9,736 | Full clips with the corresponding terrain from the GRAIL bank |
+
+Hard-18 uses the LAFAN checkpoint and a temporary cache built from the [interval list](supermimic/src/supermimic/evaluation.py). These are evaluations on the released reference motions. Hard-18 overlaps LAFAN1 and is not a held-out split.
+
+Use `--data-root` to change the dataset location, `--device cuda:1` to choose a GPU, or reduce `--batch-size` (default 2048) to save GPU memory. Terrain observations follow the actor directory's `dataset.json` when available and otherwise use the dataset defaults above. For a SuperMimic baseline trained without heightmaps, pass `--env-input none` to keep the physical terrain while removing the heightmap input.
+
+### Metrics
+
+- Each motion starts at its first reference pose and velocity, with clean observations and seed 901 by default. Completion requires reaching the last frame without a simultaneous failure. The evaluator stops scoring on the first termination.
+- **Normalized return** divides each accumulated reward by the maximum reward over the full planned duration. An early failure contributes zero reward for the remaining steps.
+- **Tracking errors** use 14 links. Global MPJPE and pelvis-relative MPJPE are in mm. Velocity error is in mm/frame and acceleration error uses consecutive velocity differences in mm/frame². Errors average over the executed prefix, then equally across clips. Acceleration requires at least two transitions.
+- **Seven-step world-model MSE** uses the same channel weights as training. Every eight steps, the model starts from a measured state and recursively predicts seven states using the policy's recorded actions. Windows containing a terminal transition are excluded. Each valid window and horizon has equal weight.
+- The JSON includes completion counts, per-horizon MSE, and each clip's executed length and termination reason. GPU simulation and batching can affect trajectories, especially on long motions. Use distinct `--output` paths to preserve repeated evaluations.
+
+## World-Model Evaluation under A3 SONIC
+
+This separate test compares open-loop predictions over 32 control steps (0.64 s) using identical initial states and recorded actions. Collect full 10-second LAFAN1 segments once with a frozen A3 SONIC policy, then reuse the same windows for both methods. The script reports MPJPE at steps 1, 4, 7, 16 and 32 (Table S4 and Figure S1).
+
+Collection requires an external A3 SONIC checkpoint and a Python package providing `sonic_routes` and `sonic_global`. If you already have a windows file, pass `--windows-file` for each method to skip collection. Fresh simulations can produce a different set of successful segments.
+
+```bash
+# Set these paths to your own model files and SONIC package.
+DYN_WM=/path/to/dynamimic/world_model.pt
+SUP_WM=/path/to/supermimic/world_model.pt
+SONIC_CKPT=/path/to/a3_sonic/model_step_100000.pt
+SONIC_CODE=/path/to/a3_sonic_package
+
+python scripts/eval_sonic_wm_error.py \
+  --method dynamimic --wm-ckpt "$DYN_WM" \
   --test-manifest data/lafan/motion_cache.json \
-  --sonic-ckpt /path/to/a3_sonic/model_step_100000.pt \
-  --sonic-code-root /path/to/a3_sonic_package \
-  --horizon 32 \
-  --save-windows results/sonic_lafan_windows_h32.pt \
+  --sonic-ckpt "$SONIC_CKPT" --sonic-code-root "$SONIC_CODE" \
+  --horizon 32 --save-windows results/sonic_lafan_windows_h32.pt \
   --output results/wm_err_sonic_dynamimic_h32.json
 
-# 2. Reuse the exact same A3 SONIC (state, action) windows to evaluate SuperMimic
-PYTHONPATH=supermimic/src:mjlab/src python scripts/eval_sonic_wm_error.py \
-  --method supermimic \
-  --wm-ckpt runs/lafan_supermimic/logs/<exp>/<run>/world_model.pt \
+python scripts/eval_sonic_wm_error.py \
+  --method supermimic --wm-ckpt "$SUP_WM" \
   --test-manifest data/lafan/motion_cache.json \
   --windows-file results/sonic_lafan_windows_h32.pt \
-  --horizon 32 \
-  --output results/wm_err_sonic_supermimic_h32.json
+  --horizon 32 --output results/wm_err_sonic_supermimic_h32.json
 ```
 
 ## Citation

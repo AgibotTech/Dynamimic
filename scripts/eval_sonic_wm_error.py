@@ -1,4 +1,4 @@
-"""Evaluate 32-step open-loop world-model prediction error under A3 SONIC (Supp. Sec. C.2 / Table S4).
+"""Evaluate 32-step open-loop world-model prediction error under A3 SONIC (Table S4).
 
 Supports two modes:
 1. Roll out a frozen external A3 SONIC policy on full 10-second LAFAN1 windows (`--sonic-ckpt`
@@ -21,6 +21,9 @@ from pathlib import Path
 
 import numpy as np
 import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "supermimic/src"), str(ROOT / "mjlab/src")]
 
 
 def build_segments(
@@ -58,7 +61,6 @@ def collect_sonic_windows(
   if sonic_code_root is not None:
     sys.path.insert(0, str(sonic_code_root.resolve()))
 
-  from mjlab.managers.event_manager import RecomputeLevel
   from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply, quat_inv, quat_mul
   from sonic_global.contracts import native_command, pack_history
   from sonic_routes.a3_robot import ACTION_SCALE as SONIC_SCALE
@@ -71,8 +73,6 @@ def collect_sonic_windows(
   command = env.command_manager.get_term("motion")
   motion = command.motion
   robot = env.scene["robot"]
-  qlimits = robot.data.joint_pos_limits
-  torso_id = int(robot.indexing.body_ids[robot.body_names.index("torso_Link")])
   tracked_names = list(command.cfg.body_names)
   pelvis = tracked_names.index("pelvis_link")
   torso = tracked_names.index("torso_Link")
@@ -85,11 +85,13 @@ def collect_sonic_windows(
   sonic_to_sm = torch.tensor(
     [BODY_JOINT_NAMES.index(n) for n in sm_names], device=device, dtype=torch.long
   )
+  # SONIC constructs reference features and converts PD targets in float64,
+  # then hands float32 inputs to the policy and simulator.
   default_sonic = torch.tensor(
-    [DEFAULT_Q[n] for n in BODY_JOINT_NAMES], device=device, dtype=torch.float32
+    [DEFAULT_Q[n] for n in BODY_JOINT_NAMES], device=device, dtype=torch.float64
   )
   scale_sonic = torch.tensor(
-    [SONIC_SCALE[n] for n in BODY_JOINT_NAMES], device=device, dtype=torch.float32
+    [SONIC_SCALE[n] for n in BODY_JOINT_NAMES], device=device, dtype=torch.float64
   )
 
   action_term = env.action_manager.get_term("joint_pos")
@@ -104,62 +106,33 @@ def collect_sonic_windows(
   starts = torch.tensor([s[2] for s in segs], device=device, dtype=torch.long)
   ends = torch.tensor([s[3] for s in segs], device=device, dtype=torch.long)
   planned = torch.tensor([s[4] for s in segs], device=device, dtype=torch.long)
-  ids = torch.arange(n_envs, device=device)
-  command._external_sampling = lambda eids: command.time_steps.__setitem__(eids, starts[eids])
+  def select(env_ids):
+    command.time_steps[env_ids] = starts[env_ids]
 
-  env.reset()
-  mu = torch.ones(n_envs, 1, device=device)
-  offset_j = torch.zeros(n_envs, 29, device=device)
-  com = torch.zeros(n_envs, 3, device=device)
-  env.sim.model.geom_friction[:, :, 0] = mu
-  env._a3_vibe_friction.copy_(mu)
-  env._a3_vibe_com_offset.copy_(com)
-  env.sim.model.body_ipos[:, torso_id] = env._a3_vibe_nominal_torso_com + com
-  robot.data.encoder_bias.copy_(-offset_j)
-  env._a3_vibe_joint_offset.copy_(offset_j)
-  env.sim.recompute_constants(RecomputeLevel.set_const)
+  command._external_sampling = select
 
-  q0 = motion.joint_pos[starts].clamp(qlimits[:, :, 0], qlimits[:, :, 1])
-  robot.write_joint_state_to_sim(q0, motion.joint_vel[starts], env_ids=ids)
-  robot.write_root_state_to_sim(
-    torch.cat(
-      (
-        motion.root_pos_w[starts] + env.scene.env_origins,
-        motion.root_quat_w[starts],
-        motion.root_lin_vel_w[starts],
-        motion.root_ang_vel_w[starts],
-      ),
-      -1,
-    ),
-    env_ids=ids,
-  )
-  robot.reset(env_ids=ids)
-  robot.set_joint_position_target(q0, env_ids=ids)
-  command.time_steps.copy_(starts)
-  command.time_left.fill_(1e9)
+  obs, _ = env.reset()
   command._fresh_reset.zero_()
-  env.scene.write_data_to_sim()
-  env.sim.forward()
-  env.sim.sense()
-  obs = env.observation_manager.compute(update_history=True)
-
+  if not torch.equal(command.time_steps, starts):
+    raise RuntimeError("A3 SONIC reset did not select the expected frames")
   context = sim_context.read(env).clone()
 
-  gravity = torch.tensor([0.0, 0.0, -1.0], device=device).expand(n_envs, -1)
+  gravity = torch.tensor([0.0, 0.0, -1.0], device=device, dtype=torch.float64).expand(n_envs, -1)
   last_action_sonic = torch.zeros(n_envs, 29, device=device)
 
   def make_sonic_frame() -> torch.Tensor:
     d = robot.data
+    inverse = quat_inv(torch.nn.functional.normalize(d.root_link_quat_w.double(), dim=-1))
     return torch.cat(
       (
-        d.root_link_ang_vel_b,
+        quat_apply(inverse, d.root_link_ang_vel_w.double()),
         d.joint_pos[:, sm_to_sonic] - default_sonic,
         d.joint_vel[:, sm_to_sonic],
         last_action_sonic,
-        quat_apply(quat_inv(d.root_link_quat_w), gravity),
+        quat_apply(inverse, gravity),
       ),
       -1,
-    )
+    ).float()
 
   history_sonic = make_sonic_frame()[:, None].repeat(1, 10, 1)
   win_offsets = torch.arange(10, device=device, dtype=torch.long)
@@ -180,9 +153,9 @@ def collect_sonic_windows(
     idx = torch.minimum(current[:, None] + win_offsets[None, :], ends[:, None])
     w_q = motion.joint_pos[idx][:, :, sm_to_sonic]
     w_dq = motion.joint_vel[idx][:, :, sm_to_sonic]
-    w_quat = motion.root_quat_w[idx]
-    qr = quat_mul(quat_inv(robot.data.root_link_quat_w)[:, None].expand(-1, 10, -1), w_quat)
-    cmd = native_command(w_q, w_dq, matrix_from_quat(qr))
+    w_quat = motion.root_quat_w[idx].double()
+    qr = quat_mul(quat_inv(robot.data.root_link_quat_w.double())[:, None].expand(-1, 10, -1), w_quat)
+    cmd = native_command(w_q, w_dq, matrix_from_quat(qr).float())
     h = pack_history(history_sonic)
 
     cmd_in = cmd.masked_fill(~alive[:, None, None], 0.0)
@@ -190,12 +163,12 @@ def collect_sonic_windows(
     z = sonic_policy.encode(cmd_in)
     u_sonic = sonic_policy.decode(z, h_in)
     bad = ~torch.isfinite(u_sonic).all(-1)
-    u_sonic = torch.where((alive & ~bad)[:, None], u_sonic, 0.0)
+    u_sonic = torch.where((alive & ~bad)[:, None], u_sonic.clamp(-20.0, 20.0), 0.0)
     last_action_sonic = u_sonic
 
     q_target_sonic = default_sonic + scale_sonic * u_sonic
     q_target_sm = q_target_sonic[:, sonic_to_sm]
-    action_sm = (q_target_sm - sm_offset) / sm_scale
+    action_sm = ((q_target_sm - sm_offset) / sm_scale).float()
     action_sm = torch.where((alive & ~bad)[:, None], action_sm, 0.0)
 
     if step == start_step:
@@ -204,11 +177,12 @@ def collect_sonic_windows(
     if start_step <= step < start_step + horizon:
       win_actions.append(action_sm.clone().cpu())
 
-    obs, rew, _, _, _ = env.step(action_sm)
+    obs, rew, terminated, truncated, _ = env.step(action_sm)
+    if (truncated & alive & (step + 1 < planned)).any():
+      raise RuntimeError("Unexpected truncation inside a SONIC segment")
     history_sonic = torch.cat((history_sonic[:, 1:], make_sonic_frame()[:, None]), 1)
 
     successor = torch.minimum(starts + step + 1, ends)
-    command.time_steps.copy_(successor)
     post = obs["full_state"]
     bp = command.robot_body_pos_w
     bq = command.robot_body_quat_w
@@ -237,21 +211,25 @@ def collect_sonic_windows(
     ).double()
     observed += use.long()
 
-    height_bad = (post[:, 2] - motion.root_pos_w[successor, 2]).abs() > 0.25
-    tilt_bad = (
-      matrix_from_quat(post[:, 3:7])[:, 2, 2]
-      - matrix_from_quat(motion.root_quat_w[successor])[:, 2, 2]
-    ).abs() > 0.8
-    failed |= alive & (height_bad | tilt_bad | numeric)
+    # Use the training environment's termination flags. Its reward and
+    # termination managers run before the reference advances to the next frame.
+    if numeric.any():
+      raise FloatingPointError("Nonfinite A3 SONIC rollout")
+    failed |= alive & terminated.bool()
 
     if start_step <= step < start_step + horizon:
       win_states.append(post.clone().cpu())
       win_valid &= alive & ~failed & (step + 1 <= planned)
 
-    alive &= ~(height_bad | tilt_bad | numeric | (step + 1 >= planned))
+    alive &= ~failed & (step + 1 < planned)
     if not bool(alive.any()):
       break
+    reset = (terminated | truncated).nonzero().flatten()
+    if len(reset):
+      obs, _ = env.reset(env_ids=reset)
 
+  if len(win_actions) != horizon or len(win_states) != horizon + 1:
+    raise RuntimeError("No segments reached the requested forecast horizon")
   keep = (win_valid & ~failed) if completed_only else win_valid
   ix = keep.nonzero().flatten().cpu()
   if len(ix) == 0:
@@ -280,7 +258,7 @@ def collect_sonic_windows(
 
 def main() -> None:
   parser = argparse.ArgumentParser(
-    description="Evaluate 32-step world-model prediction error under A3 SONIC (Supp. Sec. C.2 / Table S4)."
+    description="Evaluate 32-step world-model prediction error under A3 SONIC (Table S4)."
   )
   parser.add_argument("--method", choices=("supermimic", "dynamimic"), required=True)
   parser.add_argument("--wm-ckpt", type=Path, required=True, help="Path to world_model.pt")
@@ -337,8 +315,18 @@ def main() -> None:
   parser.add_argument("--output", type=Path, required=True, help="Output JSON report path")
   args = parser.parse_args()
 
+  if args.output.suffix != ".json":
+    parser.error("--output must be a JSON path")
+  if args.windows_file and (args.sonic_ckpt or args.save_windows):
+    parser.error("Choose either window collection or --windows-file replay")
+  if args.save_windows and args.save_windows.resolve() in {
+      p.resolve() for p in (args.wm_ckpt, args.sonic_ckpt) if p
+  }:
+    parser.error("--save-windows cannot overwrite a checkpoint")
   if args.windows_file is None and args.sonic_ckpt is None:
     parser.error("Provide either --sonic-ckpt (to roll out A3 SONIC) or --windows-file (pre-recorded windows).")
+  if args.horizon < 1 or args.batch_size < 1 or args.start_step < 0:
+    parser.error("Horizon and batch size must be positive and start step nonnegative")
   if args.start_step + args.horizon > args.segment_steps:
     parser.error("--start-step + --horizon must be <= --segment-steps.")
 
@@ -351,22 +339,32 @@ def main() -> None:
   from mjlab.rl import RslRlVecEnvWrapper
   from mjlab.tasks.registry import load_env_cfg
   from mjlab.utils.torch import configure_torch_backends
-  from supermimic.runners.supermimic_runner import SuperMimicRunnerCfg, build_world_model
+  from supermimic.runners.supermimic_runner import (
+    SuperMimicRunnerCfg,
+    build_world_model,
+  )
   from supermimic.tasks.phys_contacts import configure_phys_contacts
   from supermimic.tasks.terrain_tracking import configure_terrain
 
-  configure_torch_backends()
+  configure_torch_backends(allow_tf32=False)
   if args.device.startswith("cuda"):
     torch.backends.cuda.preferred_linalg_library("cusolver")
   torch.set_grad_enabled(False)
 
   segs = build_segments(args.test_manifest, args.segment_steps, args.include_tails)
-  cfg = load_env_cfg("SuperMimic-GenCoord-A3-Vibe")
+  if not segs and args.windows_file is None:
+    raise ValueError("No complete segments found")
+  cfg = load_env_cfg("SuperMimic-GenCoord-A3-Vibe", play=True)
+  cfg.seed = 901
+  torch.manual_seed(cfg.seed)
+  cfg.sim.contact_sensor_maxmatch = 512
   cfg.scene.num_envs = 1 if args.windows_file is not None else len(segs)
   cfg.commands["motion"].motion_file = str(args.test_manifest)
-  cfg.commands["motion"].disable_adaptive_sampling = True
-  cfg.episode_length_s = int(1e9)
-  cfg.terminations = {}
+  cfg.commands["motion"].sampling_mode = "external"
+  cfg.commands["motion"].resampling_time_range = (1e9, 1e9)
+  cfg.auto_reset = False
+  for group in cfg.observations.values():
+    group.enable_corruption = False
   configure_terrain(cfg, None, observe=False)
   configure_phys_contacts(cfg, terrain_body=False)
 
@@ -376,7 +374,7 @@ def main() -> None:
     backend = "phys" if args.method == "dynamimic" else "mlp"
     rcfg = SuperMimicRunnerCfg(actor_obs="proprio", history_length=10, world_model_backend=backend)
     wm = build_world_model(rcfg, vec_env, args.device)
-    wm.load_bundle(torch.load(args.wm_ckpt, map_location=args.device, weights_only=False))
+    wm.load_bundle(torch.load(args.wm_ckpt, map_location=args.device, weights_only=True))
     wm.dynamics.eval()
 
     command = env.command_manager.get_term("motion")
@@ -384,11 +382,16 @@ def main() -> None:
 
     sonic_summary = None
     if args.windows_file is not None:
-      bundle = torch.load(args.windows_file, map_location="cpu", weights_only=False)
+      bundle = torch.load(args.windows_file, map_location="cpu", weights_only=True)
       all_states = bundle["states"]
       all_actions = bundle["actions"]
       all_ctx = bundle["context"]
       sonic_summary = bundle.get("sonic_rollout_summary")
+      if (all_states.ndim != 3 or all_actions.ndim != 3 or all_ctx.ndim != 2
+          or len(all_states) != len(all_actions) or len(all_states) != len(all_ctx)
+          or not len(all_states) or all_states.shape[2] != 71
+          or all_actions.shape[2] != 29 or all_ctx.shape[1] != wm.sim_context.output_dim):
+        raise ValueError("Expected nonempty, matching A3 state/action/context windows")
       if all_actions.shape[1] < args.horizon or all_states.shape[1] < args.horizon + 1:
         raise ValueError(
           f"Windows file has horizon {all_actions.shape[1]}, smaller than --horizon {args.horizon}."
@@ -468,6 +471,8 @@ def main() -> None:
         wm_l += lm[fin].double().sum(0).cpu().numpy()
         wm_sl += sl[fin].double().sum(0).cpu().numpy()
 
+    if not wm_n or wm_bad:
+      raise FloatingPointError(f"Scored {wm_n} finite and {wm_bad} invalid windows")
     report_steps = [h for h in (1, 4, 7, 16, 32) if h <= horizon]
     result = {
       "method": args.method,
