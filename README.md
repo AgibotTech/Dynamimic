@@ -208,6 +208,12 @@ We train on LAFAN1 Subjects 1–4 and evaluate on all 10 recordings from Subject
 Across five training seeds, DynaMimic reduces global tracking error by **15.0%**
 on clean segments and **12.4%** with domain randomization and observation noise.
 
+We also evaluate both world models on Subject 5 using a frozen **A3 SONIC** policy
+that neither model encountered during training. Both models start from the same
+initial states and replay the same recorded actions across 11,678 seven-step windows.
+Compared with SuperMimic, DynaMimic reduces mean prediction MPJPE over all seven
+steps by **38.6%** and final-step MPJPE by **44.3%**.
+
 | Evaluation | Metric (mm) ↓ | SuperMimic | DynaMimic |
 |---|---|---:|---:|
 | Clean tracking | Global MPJPE | 691.56 ± 86.16 | **588.04 ± 37.67** |
