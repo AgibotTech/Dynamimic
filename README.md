@@ -159,11 +159,13 @@ done
 | `parkour` | 22 | Full clips on the Parkour terrain atlas |
 | `grail` | 9,736 | Full clips with the corresponding terrain from the GRAIL bank |
 
-Hard-18 uses the LAFAN checkpoint and a temporary cache built from the [interval list](supermimic/src/supermimic/evaluation.py). These are evaluations on the released reference motions. Hard-18 overlaps LAFAN1 and is not a held-out split.
+Hard-18 uses the LAFAN checkpoint. The evaluator extracts the [18 intervals](supermimic/src/supermimic/evaluation.py) into a temporary cache (30,038 frames at 50 Hz). Each interval starts from its own first reference pose and velocity and runs until its last frame or an earlier failure. Intervals from the same recording are initialized independently. Hard-18 overlaps the LAFAN1 training motions.
 
 Use `--data-root` to change the dataset location, `--device cuda:1` to choose a GPU, or reduce `--batch-size` (default 2048) to save GPU memory. Terrain observations follow the actor directory's `dataset.json` when available and otherwise use the dataset defaults above. For a SuperMimic baseline trained without heightmaps, pass `--env-input none` to keep the physical terrain while removing the heightmap input.
 
 ### Metrics
+
+Following [Sections 4.1 and 4.2 of the paper](https://arxiv.org/html/2611.32944), tracking and world-model prediction use the same policy trajectory for each full motion or Hard-18 interval. Seven-step prediction windows do not reset the simulator.
 
 - Each motion starts at its first reference pose and velocity with clean observations. Both methods record ground contacts. The evaluator seeds Python, NumPy and PyTorch at startup (default 901) and again before each batch using the base seed plus the zero-based index of its first clip. Keep the same batch size when comparing runs.
 - Completion requires reaching the last frame without a simultaneous failure. Scoring stops at the first termination of each clip.
