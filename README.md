@@ -3,8 +3,8 @@
 # DynaMimic: A Physics-Informed World Model for Humanoid Motion Tracking
 
 <p align="center">
-  <a href="docs/index.html">
-    <img src="https://img.shields.io/badge/Project-Page%20Source-brightgreen.svg" alt="Project page source">
+  <a href="https://xccyue.github.io/DynaMimic-site/">
+    <img src="https://img.shields.io/badge/Project-Page-brightgreen.svg" alt="Project Page">
   </a>
   <a href="https://arxiv.org/abs/2611.32944">
     <img src="https://img.shields.io/badge/arXiv-2611.32944-b31b1b.svg" alt="arXiv">
@@ -55,9 +55,6 @@ This repository provides:
 
 ```text
 DynaMimic/
-├── docs/                       # Project webpage source and assets
-│   ├── index.html
-│   └── assets/                 # Paper figures & 1080p demo video
 ├── supermimic/                 # Training, world models (SuperMimic / DynaMimic), actor, A3 task & tests
 ├── mjlab/                      # MuJoCo Warp simulation & tracking environment
 ├── data/                       # Dataset documentation & SHA256 checksums
@@ -67,8 +64,6 @@ DynaMimic/
     ├── eval.py                 # A3 tracking and seven-step world-model evaluation
     └── eval_sonic_wm_error.py  # 32-step prediction on shared A3 SONIC trajectories
 ```
-
-To preview the project page locally, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs` from the repository root and open [http://127.0.0.1:8000](http://127.0.0.1:8000).
 
 ## Installation
 
