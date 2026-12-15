@@ -12,7 +12,7 @@ Preprocessed 50 Hz motion and terrain caches for the 29-DoF A3 humanoid robot (`
 
 ## Directory Layout
 
-Download the dataset archives from the [GitHub Release assets](https://github.com/xccyue/DynaMimic/releases) and extract them under `data/`:
+Download the dataset archives from the [GitHub Release assets](https://github.com/AgibotTech/Dynamimic/releases/tag/v1.0.0) and extract them under `data/`:
 
 ```bash
 tar -xzf a3_lafan_data.tar.gz -C data/
