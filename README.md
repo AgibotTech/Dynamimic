@@ -202,6 +202,21 @@ python scripts/eval_sonic_wm_error.py \
   --horizon 32 --output results/wm_err_sonic_supermimic_h32.json
 ```
 
+## Generalization to Unseen Motions
+
+We train on LAFAN1 Subjects 1–4 and evaluate on all 10 recordings from Subject 5.
+Across five training seeds, DynaMimic reduces global tracking error by **15.0%**
+on clean segments and **12.4%** with domain randomization and observation noise.
+
+| Evaluation | Metric (mm) ↓ | SuperMimic | DynaMimic |
+|---|---|---:|---:|
+| Clean tracking | Global MPJPE | 691.56 ± 86.16 | **588.04 ± 37.67** |
+| Randomized tracking | Global MPJPE | 698.82 ± 89.22 | **611.83 ± 35.90** |
+| Shared A3 SONIC actions | Mean MPJPE over steps 1–7 | 3.439 ± 0.066 | **2.113 ± 0.015** |
+| Shared A3 SONIC actions | Step 7 MPJPE | 6.813 ± 0.151 | **3.793 ± 0.031** |
+
+[Split, train and evaluate](docs/lafan_subject5.md)
+
 ## Citation
 
 If you find this repository or paper useful in your research, please cite:
@@ -222,18 +237,3 @@ This codebase builds upon [SuperMimic](https://arxiv.org/abs/2610.28480) and [mj
 ## License
 
 Released under the [Apache License 2.0](LICENSE).
-
-## Generalization to Unseen Motions
-
-We train on LAFAN1 Subjects 1–4 and evaluate on all 10 recordings from Subject 5.
-Across five training seeds, DynaMimic reduces global tracking error by **15.0%**
-on clean segments and **12.4%** with domain randomization and observation noise.
-
-| Evaluation | Metric (mm) ↓ | SuperMimic | DynaMimic |
-|---|---|---:|---:|
-| Clean tracking | Global MPJPE | 691.56 ± 86.16 | **588.04 ± 37.67** |
-| Randomized tracking | Global MPJPE | 698.82 ± 89.22 | **611.83 ± 35.90** |
-| Shared A3 SONIC actions | Mean MPJPE over steps 1–7 | 3.439 ± 0.066 | **2.113 ± 0.015** |
-| Shared A3 SONIC actions | Step 7 MPJPE | 6.813 ± 0.151 | **3.793 ± 0.031** |
-
-[Split, train and evaluate](docs/lafan_subject5.md) · [Full results and per-seed scores](results/lafan_subject5_40k.json)
