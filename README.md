@@ -51,6 +51,21 @@ This repository provides:
 - Full-clip tracking and seven-step world-model evaluation on LAFAN1, Hard-18, Parkour, and GRAIL.
 - Shared-action 32-step world-model prediction evaluation under **A3 SONIC** (Table S4).
 
+## LAFAN1 Subject 5
+
+We train on Subjects 1–4 and evaluate on all 10 recordings from Subject 5.
+Across five training seeds, DynaMimic reduces global tracking error by **15.0%**
+on clean segments and **12.4%** with domain randomization and observation noise.
+
+| Evaluation | Metric (mm) ↓ | SuperMimic | DynaMimic |
+|---|---|---:|---:|
+| Clean tracking | Global MPJPE | 691.56 ± 86.16 | **588.04 ± 37.67** |
+| Randomized tracking | Global MPJPE | 698.82 ± 89.22 | **611.83 ± 35.90** |
+| Shared A3 SONIC actions | Mean MPJPE over steps 1–7 | 3.439 ± 0.066 | **2.113 ± 0.015** |
+| Shared A3 SONIC actions | Step 7 MPJPE | 6.813 ± 0.151 | **3.793 ± 0.031** |
+
+[Split, train and evaluate](docs/lafan_subject5.md) · [Full results and per-seed scores](results/lafan_subject5_40k.json)
+
 ## Repository Structure
 
 ```text
@@ -60,9 +75,15 @@ DynaMimic/
 ├── data/                       # Dataset documentation & SHA256 checksums
 │   ├── README.md
 │   └── SHA256SUMS.txt
+├── docs/lafan_subject5.md       # Held-out performer benchmark
+├── results/lafan_subject5_40k.json
 └── scripts/
     ├── eval.py                 # A3 tracking and seven-step world-model evaluation
-    └── eval_sonic_wm_error.py  # 32-step prediction on shared A3 SONIC trajectories
+    ├── eval_sonic_wm_error.py  # Shared A3 SONIC trajectories
+    ├── split_lafan_subject5.py
+    ├── train_lafan_subject5.sh
+    ├── eval_lafan_subject5.py
+    └── summarize_lafan_subject5.py
 ```
 
 ## Installation
