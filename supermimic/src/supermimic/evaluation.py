@@ -108,7 +108,7 @@ def tracking_terms(delta, dv, previous_dv, pelvis, dt):
   )
 
 
-def score_windows(wm, weights, states, actions, context):
+def score_windows(wm, weights, states, actions, context, *, pelvis=None):
   """Unroll without teacher forcing. Keep individual windows for finite checks."""
   rep = wm.representation
   truth = rep.represent(states)
@@ -121,16 +121,27 @@ def score_windows(wm, weights, states, actions, context):
     target = rep.loss_blocks(truth[:, j + 1], aux_truth[:, j + 1])
     # Same channel weighting as WorldModelLearner._compute_losses.
     width = sum(v.shape[-1] for v in blocks.values())
-    losses.append(
+    loss = (
       sum((v - target[k]).square().sum(-1) * weights[k] for k, v in blocks.items())
       / width
     )
+    if pelvis is not None:
+      # Reject a window if its decoded body positions diverged, even when
+      # the loss blocks alone are finite. Only MSE is reported.
+      predicted = rep.world_frame_bodies(aux, pred)[0]
+      actual = rep.world_frame_bodies(aux_truth[:, j + 1], truth[:, j + 1])[0]
+      delta = predicted - actual
+      relative = delta - delta[:, pelvis : pelvis + 1]
+      valid = torch.isfinite(1000 * delta.norm(dim=-1).mean(-1))
+      valid &= torch.isfinite(1000 * relative.norm(dim=-1).mean(-1))
+      loss = loss.masked_fill(~valid, torch.nan)
+    losses.append(loss)
   return torch.stack(losses, dim=1)
 
 
 def clip_metrics(name, planned, n, success, totals, maximum):
   pos, rel, vel, acc, reward = totals
-  if not 0 < n <= planned or (success and n != planned):
+  if planned <= 0 or not 0 <= n <= planned or (success and n != planned):
     raise ValueError(f"Invalid episode length for {name}: {n}/{planned}")
   return dict(
     clip=name,
@@ -138,18 +149,16 @@ def clip_metrics(name, planned, n, success, totals, maximum):
     executed=n,
     success=success,
     normalized_return=reward / (maximum * planned),
-    global_mpjpe_mm=pos / n,
-    root_relative_mpjpe_mm=rel / n,
-    velocity_mm_frame=vel / n,
+    global_mpjpe_mm=pos / n if n else None,
+    root_relative_mpjpe_mm=rel / n if n else None,
+    velocity_mm_frame=vel / n if n else None,
     acceleration_mm_frame2=acc / (n - 1) if n > 1 else None,
   )
 
 
-def summarize(rows, totals, windows):
-  if totals is not None and not windows:
-    raise ValueError("No valid seven-step windows")
+def summarize(rows, totals, windows, rejected=0):
   successes = sum(row["success"] for row in rows)
-  by_step = [v / windows for v in totals] if totals is not None else None
+  by_step = [v / windows for v in totals] if totals is not None and windows else None
   result = dict(
     clips=len(rows),
     successes=successes,
@@ -160,6 +169,9 @@ def summarize(rows, totals, windows):
     wm_mse_by_horizon=by_step,
     wm_mse_7step=sum(by_step) / 7 if by_step else None,
   )
+  faults = sum("nonfinite" in r.get("termination", ()) for r in rows)
+  if faults or rejected:
+    result.update(numeric_fault_clips=faults, wm_nonfinite_windows=rejected)
   for key in (
     "normalized_return",
     "global_mpjpe_mm",
@@ -215,10 +227,12 @@ def rollout(env, actor, wm, weights, clip_ids):
   )
   live = ids < size
   success = torch.zeros_like(live)
+  numeric = torch.zeros_like(live)
   count = torch.zeros_like(ids)
   sums = torch.zeros((env.num_envs, 5), dtype=torch.float64, device=device)
   wm_sum = sums.new_zeros(7)
   windows = 0
+  rejected = 0
   previous = None
   manager = env.termination_manager
   reasons = torch.zeros(
@@ -231,9 +245,8 @@ def rollout(env, actor, wm, weights, clip_ids):
       motion, frames, rep.extract_aux_state(obs["full_state"])
     )
     action = actor(build_actor_obs_td({"motion": goal}, history))
-    action = torch.where(live[:, None], action, 0.0)
-    if not torch.isfinite(action).all():
-      raise FloatingPointError(f"Nonfinite policy action at step {step}")
+    bad_action = ~torch.isfinite(action).all(-1)
+    action = torch.where((live & ~bad_action)[:, None], action, 0.0)
     if weights is not None and step % 8 == 0:
       states = [obs["full_state"].clone()]
       actions = []
@@ -252,10 +265,16 @@ def rollout(env, actor, wm, weights, clip_ids):
     previous = dv
     vals = torch.stack((*metrics, reward), dim=-1)
     finite = torch.isfinite(vals).all(-1) & torch.isfinite(obs["full_state"]).all(-1)
-    if (live & (~finite | (frames != starts + count))).any():
-      raise RuntimeError(f"Nonfinite state or reference frame mismatch at step {step}")
-    sums += torch.where(live[:, None], vals, 0.0).double()
-    count += live.long()
+    if (live & (frames != starts + count)).any():
+      raise RuntimeError(f"Reference frame mismatch at step {step}")
+    # Score only the finite prefix. A fault in one slot must not discard
+    # independent clips or turn a simultaneous motion_end into a success.
+    fault = bad_action | ~finite
+    numeric |= live & fault
+    valid = live & ~fault
+    sums += torch.where(valid[:, None], vals, 0.0).double()
+    count += valid.long()
+    term |= fault
     success |= live & trunc & at_end & ~term & (count == planned)
     resets = (term | trunc).nonzero().flatten()
     if len(resets):
@@ -278,11 +297,12 @@ def rollout(env, actor, wm, weights, clip_ids):
           torch.stack(states, 1)[live],
           torch.stack(actions, 1)[live],
           window_context[live],
+          pelvis=pelvis,
         )
-        if not torch.isfinite(losses).all():
-          raise FloatingPointError(f"Nonfinite world-model prediction at step {step}")
-        wm_sum += losses.double().sum(0)
-        windows += len(losses)
+        finite_windows = losses[torch.isfinite(losses).all(-1)]
+        wm_sum += finite_windows.double().sum(0)
+        windows += len(finite_windows)
+        rejected += len(losses) - len(finite_windows)
     if not live.any():
       break
     if len(resets):
@@ -303,10 +323,19 @@ def rollout(env, actor, wm, weights, clip_ids):
       strict=True,
     )
   ]
-  for row, mask in zip(rows, reasons[:size].tolist(), strict=True):
+  for row, mask, failed in zip(
+    rows, reasons[:size].tolist(), numeric[:size].tolist(), strict=True
+  ):
     row["termination"] = [
       name for name, flag in zip(manager.active_terms, mask, strict=True) if flag
     ]
-  if weights is not None and windows != sum(r["executed"] // 8 for r in rows):
+    if failed:
+      row["termination"].append("nonfinite")
+  # A fault on transition eight leaves the first seven predictions valid.
+  # Unlike other terminal transitions, the faulty step is not scored.
+  expected = sum(
+    (r["executed"] + int("nonfinite" in r["termination"])) // 8 for r in rows
+  )
+  if weights is not None and windows + rejected != expected:
     raise RuntimeError("Unexpected number of nonterminal prediction windows")
-  return rows, wm_sum, windows
+  return rows, wm_sum, windows, rejected

@@ -99,8 +99,18 @@ def test_clip_weighting_and_failed_prefix():
   assert result["acceleration_clips"] == 1
   assert result["wm_mse_7step"] == 4
   assert summarize([full], None, 0)["wm_mse_7step"] is None
-  with pytest.raises(ValueError, match="No valid"):
-    summarize([short], [0] * 7, 0)
+  assert summarize([short], [0] * 7, 0)["wm_mse_7step"] is None
+
+
+def test_first_step_fault_has_no_tracking_samples():
+  row = clip_metrics("fault", 8, 0, False, [0.0] * 5, 0.1)
+  row["termination"] = ["nonfinite"]
+  result = summarize([row], [0] * 7, 0)
+  assert result["numeric_fault_clips"] == 1
+  assert result["completion_rate"] == result["normalized_return"] == 0
+  assert result["global_mpjpe_mm"] is result["velocity_mm_frame"] is None
+  assert result["acceleration_mm_frame2"] is None
+  json.dumps(result, allow_nan=False)
 
 
 def test_open_loop_matches_native_loss_at_every_horizon():
@@ -128,8 +138,21 @@ def test_open_loop_matches_native_loss_at_every_horizon():
     torch.testing.assert_close(losses[:, j].mean(), native)
 
 
-@pytest.mark.parametrize("with_model", [True, False])
-def test_rollout_stops_at_first_failure_and_excludes_terminal_windows(with_model):
+@pytest.mark.parametrize(
+  "with_model, fault",
+  [
+    (False, None),
+    (True, None),
+    (True, "action"),
+    (True, "state"),
+    (True, "loss"),
+    (True, "pose"),
+    (True, "first"),
+  ],
+)
+def test_rollout_stops_at_first_failure_and_excludes_terminal_windows(
+  with_model, fault
+):
   """Three slots, two real clips. A failure on step seven invalidates that window."""
   from supermimic.evaluation import rollout
 
@@ -155,8 +178,19 @@ def test_rollout_stops_at_first_failure_and_excludes_terminal_windows(with_model
     command._external_sampling(torch.arange(3) if env_ids is None else env_ids)
     return obs, {}
 
+  def actor(td):
+    action = torch.ones(3, 2)
+    if fault == "first":
+      action[0] = torch.inf
+    if fault == "action" and command.time_steps[1] == 18:
+      action[1] = torch.nan
+    return action
+
   def step(action):
+    assert torch.isfinite(action).all()
     command.time_steps += 1
+    if fault == "state" and command.time_steps[1] == 19:
+      obs["full_state"][1] = torch.nan
     failed = command.time_steps == 7
     end = command.time_steps == 27
     terms.update(fall=failed, motion_end=end)
@@ -175,30 +209,59 @@ def test_rollout_stops_at_first_failure_and_excludes_terminal_windows(with_model
     reset=reset,
     step=step,
   )
+
+  def dynamics(x, u, a, c):
+    pred = x + u
+    if fault == "loss":
+      pred[0] = torch.inf
+    return a, pred
+
+  def decode(a, x):
+    position = torch.cat((x, a), -1).unsqueeze(1)
+    if fault == "pose":
+      position[0] = torch.nan
+    return (position,)
+
   rep = SimpleNamespace(
     represent=lambda x: x[..., :2],
     extract_aux_state=lambda x: x[..., 2:],
     compute_wm_goal=lambda m, t, a: (None, a),
     compute_actor_sensor=lambda x, c, **kw: x,
     loss_blocks=lambda x, a: {"x": x},
+    world_frame_bodies=decode,
   )
   model = SimpleNamespace(
     representation=rep,
     sim_context=SimpleNamespace(read=lambda env: torch.zeros(3, 1)),
-    dynamics=lambda x, u, a, c: (a, x + u),
+    dynamics=dynamics,
   )
-  rows, sums, n = rollout(
+  rows, sums, n, rejected = rollout(
     env,
-    lambda td: torch.ones(3, 2),
+    actor,
     model,
     {"x": 1.0} if with_model else None,
     range(2),
   )
   assert len(rows) == 2
-  assert rows[0]["termination"] == ["fall"]
-  assert not rows[0]["success"] and rows[0]["executed"] == 7
-  assert rows[0]["normalized_return"] == 0.7
-  assert rows[1]["success"] and rows[1]["executed"] == 16
-  assert rows[1]["termination"] == ["motion_end"]
-  assert n == (2 if with_model else 0)
+  assert not rows[0]["success"]
+  if fault == "first":
+    assert rows[0]["termination"] == ["nonfinite"]
+    assert rows[0]["executed"] == rows[0]["normalized_return"] == 0
+  else:
+    assert rows[0]["termination"] == ["fall"]
+    assert rows[0]["executed"] == 7
+    assert rows[0]["normalized_return"] == 0.7
+  if fault in ("action", "state"):
+    assert not rows[1]["success"] and rows[1]["executed"] == 7
+    assert rows[1]["termination"] == ["nonfinite"]
+    assert (n, rejected) == (1, 0)
+  else:
+    assert rows[1]["success"] and rows[1]["executed"] == 16
+    assert rows[1]["termination"] == ["motion_end"]
+    assert n + rejected == (2 if with_model else 0)
+    assert rejected == (2 if fault in ("loss", "pose") else 0)
+  result = summarize(rows, sums.tolist() if with_model else None, n, rejected)
+  assert result["velocity_mm_frame"] == result["acceleration_mm_frame2"] == 0
+  assert result.get("wm_nonfinite_windows", 0) == rejected
+  json.dumps(result, allow_nan=False)
   torch.testing.assert_close(sums, n * torch.arange(1, 8, dtype=torch.float64).square())

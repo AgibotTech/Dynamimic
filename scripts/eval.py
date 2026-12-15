@@ -62,6 +62,15 @@ def parse_args():
   return args
 
 
+def seed_rngs(seed):
+  import numpy as np
+  import torch
+
+  random.seed(seed)
+  np.random.seed(seed)
+  torch.manual_seed(seed)
+
+
 def evaluate(args, tmp):
   import numpy as np
   import supermimic.tasks  # noqa: F401
@@ -120,9 +129,7 @@ def evaluate(args, tmp):
   torch.set_grad_enabled(False)
   if args.device.startswith("cuda"):
     torch.backends.cuda.preferred_linalg_library("cusolver")
-  random.seed(args.seed)
-  np.random.seed(args.seed)
-  torch.manual_seed(args.seed)
+  seed_rngs(args.seed)
   cfg = load_env_cfg("SuperMimic-GenCoord-A3-Vibe", play=True)
   cfg.scene.num_envs = batch = min(total, args.batch_size)
   cfg.seed = args.seed
@@ -136,12 +143,15 @@ def evaluate(args, tmp):
     group.enable_corruption = False
   configure_terrain(cfg, atlas, observe)
   backend = "phys" if args.method == "dynamimic" else "mlp"
-  if backend == "phys":
-    configure_phys_contacts(cfg, terrain_body=atlas is not None)
+  # Both methods use the same simulator sensors, including ground contacts.
+  configure_phys_contacts(cfg, terrain_body=atlas is not None)
   env = ManagerBasedRlEnv(cfg=cfg, device=args.device)
   try:
     runner = SuperMimicRunnerCfg(
-      actor_obs="proprio", history_length=10, world_model_backend=backend
+      actor_obs="proprio",
+      history_length=10,
+      world_model_backend=backend,
+      phys_max_contact_force_bw=float(training.get("phys_max_contact_force_bw") or 0),
     )
     wm = build_world_model(runner, RslRlVecEnvWrapper(env), args.device)
     if wm_path is not None:
@@ -163,13 +173,16 @@ def evaluate(args, tmp):
     )
     rows = []
     totals = torch.zeros(7, dtype=torch.float64, device=args.device)
-    windows = 0
+    windows = rejected = 0
     for first in range(0, total, batch):
       clip_ids = range(first, min(first + batch, total))
-      clips, losses, n = rollout(env, actor, wm, weights, clip_ids)
+      # Each batch uses its first clip's zero-based index as the seed offset.
+      seed_rngs(args.seed + first)
+      clips, losses, n, skipped = rollout(env, actor, wm, weights, clip_ids)
       rows.extend(clips)
       totals += losses
       windows += n
+      rejected += skipped
       print(f"Evaluated {len(rows)}/{total} clips", flush=True)
     return dict(
       method=args.method,
@@ -179,7 +192,7 @@ def evaluate(args, tmp):
       env_input="heightmap" if observe else "none",
       actor_ckpt=str(actor_path),
       wm_ckpt=str(wm_path) if wm_path else None,
-      summary=summarize(rows, totals.tolist() if wm_path else None, windows),
+      summary=summarize(rows, totals.tolist() if wm_path else None, windows, rejected),
       per_clip=rows,
     )
   finally:
@@ -189,7 +202,6 @@ def evaluate(args, tmp):
 if __name__ == "__main__":
   args = parse_args()
   os.environ.setdefault("MUJOCO_GL", "egl")
-  os.environ.setdefault("TORCH_COMPILE_DISABLE", "1")
   with TemporaryDirectory() as tmp:
     result = evaluate(args, Path(tmp))
   args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -165,11 +165,13 @@ Use `--data-root` to change the dataset location, `--device cuda:1` to choose a 
 
 ### Metrics
 
-- Each motion starts at its first reference pose and velocity, with clean observations and seed 901 by default. Completion requires reaching the last frame without a simultaneous failure. The evaluator stops scoring on the first termination.
+- Each motion starts at its first reference pose and velocity with clean observations. Both methods record ground contacts. The evaluator seeds Python, NumPy and PyTorch at startup (default 901) and again before each batch using the base seed plus the zero-based index of its first clip. Keep the same batch size when comparing runs.
+- Completion requires reaching the last frame without a simultaneous failure. Scoring stops at the first termination of each clip.
 - **Normalized return** divides each accumulated reward by the maximum reward over the full planned duration. An early failure contributes zero reward for the remaining steps.
 - **Tracking errors** use 14 links. Global MPJPE and pelvis-relative MPJPE are in mm. Velocity error is in mm/frame and acceleration error uses consecutive velocity differences in mm/frame². Errors average over the executed prefix, then equally across clips. Acceleration requires at least two transitions.
 - **Seven-step world-model MSE** uses the same channel weights as training. Every eight steps, the model starts from a measured state and recursively predicts seven states using the policy's recorded actions. Windows containing a terminal transition are excluded. Each valid window and horizon has equal weight.
-- The JSON includes completion counts, per-horizon MSE, and each clip's executed length and termination reason. GPU simulation and batching can affect trajectories, especially on long motions. Use distinct `--output` paths to preserve repeated evaluations.
+- A nonfinite action, state or tracking value ends that clip with reason `nonfinite`. Only the finite prefix is scored. A nonfinite prediction removes the entire seven-step window from MSE. When either occurs, the summary reports `numeric_fault_clips` and `wm_nonfinite_windows`. Errors with no valid samples are `null`. Frame or terrain mismatches stop the evaluation.
+- The JSON includes completion counts, per-horizon MSE, and each clip's executed length and termination reason. The evaluator respects the environment's `TORCH_COMPILE_DISABLE` setting. Compilation and GPU simulation can affect trajectories, especially on long motions. Use distinct `--output` paths to preserve repeated evaluations.
 
 ## World-Model Evaluation under A3 SONIC
 
