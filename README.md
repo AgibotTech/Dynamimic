@@ -18,7 +18,7 @@
   <a href="https://github.com/AgibotTech/Dynamimic/releases/tag/v1.0.0">
     <img src="https://img.shields.io/badge/Data-Releases-orange.svg" alt="Dataset Releases">
   </a>
-  <a href="supermimic/LICENSE">
+  <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-Apache%202.0-green.svg" alt="License">
   </a>
   <img src="https://img.shields.io/badge/Python-3.13-3776AB.svg" alt="Python 3.13">
@@ -217,4 +217,4 @@ This codebase builds upon [SuperMimic](https://arxiv.org/abs/2610.28480) and [mj
 
 ## License
 
-Released under the [Apache License 2.0](supermimic/LICENSE).
+Released under the [Apache License 2.0](LICENSE).
